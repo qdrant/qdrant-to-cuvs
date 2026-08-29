@@ -1,0 +1,439 @@
+<title>Task 1 · Qdrant Vectors into cuVS</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 1 of 5</p>
+    <h1>Task 1 — Getting Qdrant’s vectors into cuVS</h1>
+    <p class="standfirst">
+      On paper: “hand cuVS a matrix.” In practice: Qdrant does not have <em>a</em> matrix. It has
+      26 storage variants, 24 quantized variants, an id space with holes in it, and segments that
+      are routinely larger than a GPU’s memory. This report separates the part that is genuinely
+      easy from the tail that will consume most of the time.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html" aria-current="page">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+</ul>
+
+<p>
+  <span class="scorebadge lvl-warn"><b>13</b>/25 · moderate</span>
+  &nbsp;
+  <span class="pill info">happy path: small</span>
+  <span class="pill warn">full coverage: large</span>
+  <span class="pill ok">low research risk</span>
+</p>
+
+<h2><span class="num">§ 1.1</span>What the task actually says, restated precisely</h2>
+
+<p>
+  When Qdrant’s optimizer rebuilds a segment, <code>SegmentBuilder::build</code> prepares three
+  things before it calls the index builder: the raw vector storage, the quantized vector storage,
+  and the payload indexes. Task&nbsp;1 is to take the first (and possibly the second) and present
+  them to cuVS in a form CAGRA can build from.
+</p>
+
+<p>
+  cuVS wants exactly one thing: a <strong>row-major, contiguous <code>[n_rows, dim]</code>
+  matrix</strong> of <code>float</code>, <code>half</code>, <code>int8_t</code> or
+  <code>uint8_t</code>, in host or device memory, described by a DLPack tensor. That is the entire
+  contract.
+</p>
+
+<div class="primer">
+  <div class="q">
+    <p class="who">If you know Qdrant, not cuVS</p>
+    <p>There is no “ingest” step and no cuVS-side storage format to learn. You pass a pointer, a
+    shape, a dtype and a device id (<code>DLTensorView::from_raw_parts</code>), and CAGRA reads it.
+    Setting <code>attach_dataset_on_build = false</code> tells cuVS not to even keep the dataset
+    afterwards — Qdrant never asks cuVS to search, only to build, so cuVS can drop it the moment
+    the graph is done.</p>
+  </div>
+  <div class="c">
+    <p class="who">If you know cuVS, not Qdrant</p>
+    <p>Qdrant’s vector storage is not one type — it is an enum with 26 variants, crossing element
+    type (f32 / f16 / u8), residency (RAM / mmap / io_uring / appendable-chunked), and shape
+    (single / multi-vector / sparse). Vectors are addressed by a per-segment
+    <code>PointOffsetType</code> (<code>u32</code>), and some of those offsets are <em>deleted</em>
+    — still occupying a slot, not to be indexed.</p>
+  </div>
+</div>
+
+<h2><span class="num">§ 1.2</span>The shape of the input space</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 330" role="img" aria-label="Diagram showing which Qdrant vector storage variants can reach cuVS">
+      <text x="14" y="22" class="m s-soft" font-size="12" font-weight="700">VectorStorageEnum — 26 variants</text>
+
+      <!-- group: dense single -->
+      <rect x="14" y="36" width="300" height="150" rx="9" class="s-panel st-c" stroke-width="1.6"/>
+      <text x="28" y="58" class="f-c m" font-size="11.5" font-weight="700">DIRECTLY CONVERTIBLE — 12</text>
+      <text x="28" y="78" class="s-ink" font-size="12.5">Dense single-vector</text>
+      <text x="28" y="97" class="s-soft" font-size="11.5">f32 · f16 · u8</text>
+      <text x="28" y="115" class="s-soft" font-size="11.5">× Volatile / Memmap / Uring / Appendable = 12</text>
+      <text x="28" y="140" class="s-soft" font-size="11.5">Row-major already; element types map</text>
+      <text x="28" y="157" class="s-soft" font-size="11.5">1:1 onto float / half / uint8.</text>
+      <text x="28" y="176" class="m f-c" font-size="11">→ read, copy, done</text>
+
+      <!-- group: multi -->
+      <rect x="326" y="36" width="290" height="150" rx="9" class="s-panel" stroke="var(--warn)" stroke-width="1.6"/>
+      <text x="340" y="58" class="m" fill="var(--warn)" font-size="11.5" font-weight="700">NO cuVS EQUIVALENT — 6</text>
+      <text x="340" y="78" class="s-ink" font-size="12.5">Multi-vector (MultiDense*, 6)</text>
+      <text x="340" y="97" class="s-soft" font-size="11.5">One point = many vectors (ColBERT-style),</text>
+      <text x="340" y="114" class="s-soft" font-size="11.5">scored with a max-sim aggregation.</text>
+      <text x="340" y="139" class="s-soft" font-size="11.5">CAGRA has no concept of a point owning</text>
+      <text x="340" y="156" class="s-soft" font-size="11.5">several rows, nor of that scorer.</text>
+      <text x="340" y="176" class="m" fill="var(--warn)" font-size="11">→ out of scope, keep CPU path</text>
+
+      <!-- group: turbo -->
+      <rect x="628" y="36" width="278" height="150" rx="9" class="s-panel" stroke="var(--hard)" stroke-width="1.6"/>
+      <text x="642" y="58" class="m" fill="var(--hard)" font-size="11.5" font-weight="700">NO FULL-PRECISION DATA — 4</text>
+      <text x="642" y="78" class="s-ink" font-size="12.5">TurboQuant storages (4, incl. multi)</text>
+      <text x="642" y="97" class="s-soft" font-size="11.5">Stores <tspan class="m">only</tspan> the TQ-encoded vectors,</text>
+      <text x="642" y="114" class="s-soft" font-size="11.5">1–4 bits per dimension. There is no</text>
+      <text x="642" y="131" class="s-soft" font-size="11.5">f32 copy anywhere in the segment.</text>
+      <text x="642" y="157" class="s-soft" font-size="11.5">Feeding cuVS means decoding first.</text>
+      <text x="642" y="176" class="m" fill="var(--hard)" font-size="11">→ open design question</text>
+
+      <!-- sparse / empty -->
+      <rect x="14" y="200" width="892" height="52" rx="9" class="s-sunk st-rule" stroke-width="1.2"/>
+      <text x="28" y="222" class="m s-faint" font-size="11.5" font-weight="700">NOT APPLICABLE — 4</text>
+      <text x="28" y="241" class="s-soft" font-size="11.5">
+        Sparse (2) never reaches HNSW at all — sparse vectors use an inverted index, a different <tspan class="m">VectorIndexEnum</tspan> branch. Empty (2) is trivially a no-op.
+      </text>
+
+      <text x="14" y="285" class="s-soft" font-size="12">
+        Practical reading: <tspan font-weight="700" class="s-ink">12 of 26 variants matter</tspan>, and they collapse into
+        <tspan font-weight="700" class="s-ink">3 element types behind 1 trait</tspan>.
+      </text>
+      <text x="14" y="308" class="s-faint" font-size="11.5">
+        Source: lib/segment/src/vector_storage/vector_storage_base.rs:607 · lib/segment/src/index/vector_index_base.rs:111
+      </text>
+    </svg>
+  </div>
+  <figcaption>
+    The enum is intimidating; the work is not proportional to it. Residency (mmap vs io_uring vs
+    RAM) is invisible behind the <code>DenseVectorStorageRead</code> trait — one reader handles all
+    of them. What genuinely differs is element type, and there are three.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 1.3</span>The three real problems</h2>
+
+<h3>Problem 1 — The id space has holes, and CAGRA’s does not</h3>
+
+<p>
+  Qdrant addresses vectors by <code>PointOffsetType</code> in <code>0..total_vector_count</code>.
+  Some of those are deleted: the build loop iterates
+  <code>id_tracker.point_mappings().iter_internal_excluding(deleted_bitslice)</code>
+  precisely to skip them. A point can also lack a specific <em>named</em> vector while still
+  existing in the segment, which marks that offset deleted in that storage only.
+</p>
+
+<p>
+  CAGRA indexes rows <code>0..n_rows</code>, densely, and the graph it returns contains those dense
+  row indices. So every conversion needs a bidirectional mapping, and the mapping must survive
+  until Task&nbsp;3 writes the graph back.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 220" role="img" aria-label="Diagram of id remapping between Qdrant point offsets and dense cuVS rows">
+      <text x="14" y="24" class="m s-soft" font-size="12" font-weight="700">Qdrant internal ids (PointOffsetType)</text>
+      <g font-size="12" class="m">
+        <g>
+          <rect x="14"  y="36" width="52" height="34" rx="5" class="s-sunk st-rule"/><text x="40" y="58" text-anchor="middle" class="s-ink">0</text>
+          <rect x="72"  y="36" width="52" height="34" rx="5" class="s-sunk st-rule"/><text x="98" y="58" text-anchor="middle" class="s-ink">1</text>
+          <rect x="130" y="36" width="52" height="34" rx="5" fill="none" stroke="var(--stop)" stroke-width="1.4" stroke-dasharray="4 3"/><text x="156" y="58" text-anchor="middle" fill="var(--stop)">2✗</text>
+          <rect x="188" y="36" width="52" height="34" rx="5" class="s-sunk st-rule"/><text x="214" y="58" text-anchor="middle" class="s-ink">3</text>
+          <rect x="246" y="36" width="52" height="34" rx="5" fill="none" stroke="var(--stop)" stroke-width="1.4" stroke-dasharray="4 3"/><text x="272" y="58" text-anchor="middle" fill="var(--stop)">4✗</text>
+          <rect x="304" y="36" width="52" height="34" rx="5" class="s-sunk st-rule"/><text x="330" y="58" text-anchor="middle" class="s-ink">5</text>
+          <rect x="362" y="36" width="52" height="34" rx="5" class="s-sunk st-rule"/><text x="388" y="58" text-anchor="middle" class="s-ink">6</text>
+        </g>
+      </g>
+      <text x="430" y="58" class="s-faint" font-size="11.5">✗ = deleted vector: still occupies an offset, must not be indexed</text>
+
+      <g class="st-b" stroke-width="1.6" fill="none">
+        <path d="M 40 74 L 40 156"/>
+        <path d="M 98 74 L 98 156"/>
+        <path d="M 214 74 L 156 156"/>
+        <path d="M 330 74 L 214 156"/>
+        <path d="M 388 74 L 272 156"/>
+      </g>
+
+      <text x="318" y="152" class="m f-b" font-size="12" font-weight="700">cuVS rows (dense, 0..n_rows)</text>
+      <g font-size="12" class="m">
+        <rect x="14"  y="160" width="52" height="34" rx="5" class="s-panel st-b" stroke-width="1.4"/><text x="40" y="182" text-anchor="middle" class="s-ink">0</text>
+        <rect x="72"  y="160" width="52" height="34" rx="5" class="s-panel st-b" stroke-width="1.4"/><text x="98" y="182" text-anchor="middle" class="s-ink">1</text>
+        <rect x="130" y="160" width="52" height="34" rx="5" class="s-panel st-b" stroke-width="1.4"/><text x="156" y="182" text-anchor="middle" class="s-ink">2</text>
+        <rect x="188" y="160" width="52" height="34" rx="5" class="s-panel st-b" stroke-width="1.4"/><text x="214" y="182" text-anchor="middle" class="s-ink">3</text>
+        <rect x="246" y="160" width="52" height="34" rx="5" class="s-panel st-b" stroke-width="1.4"/><text x="272" y="182" text-anchor="middle" class="s-ink">4</text>
+      </g>
+      <text x="430" y="182" class="s-faint" font-size="11.5">two arrays: <tspan class="m">to_dense: Vec&lt;u32&gt;</tspan> and <tspan class="m">to_qdrant: Vec&lt;u32&gt;</tspan></text>
+    </svg>
+  </div>
+  <figcaption>
+    Cheap to build (one pass, two <code>Vec&lt;u32&gt;</code>, ~8&nbsp;bytes per point) and easy to
+    get wrong in a way that silently corrupts the index rather than crashing. This mapping is the
+    single most test-worthy artefact in Task&nbsp;1.
+  </figcaption>
+</figure>
+
+<h3>Problem 2 — Metrics do not line up one-for-one</h3>
+
+<p>
+  CAGRA accepts <code>L2Expanded</code>, <code>InnerProduct</code>, <code>CosineExpanded</code>, and
+  <code>BitwiseHamming</code> (int8/uint8 only). Qdrant offers <code>Cosine</code>,
+  <code>Euclid</code>, <code>Dot</code>, <code>Manhattan</code>.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Qdrant</th><th>cuVS</th><th>Caveat</th></tr></thead>
+  <tbody>
+    <tr><td>Dot</td><td class="mono">InnerProduct</td><td>Direct.</td></tr>
+    <tr><td>Euclid</td><td class="mono">L2Expanded</td><td>Direct for graph building — squared vs. non-squared only affects reported scores, not neighbour ordering.</td></tr>
+    <tr><td>Cosine</td><td class="mono">InnerProduct</td><td><strong>Free win.</strong> Qdrant normalises cosine vectors at write time (<code>CosineMetric::preprocess</code>), so what is in storage is already unit-length. No need for <code>CosineExpanded</code>, and no re-normalisation pass.</td></tr>
+    <tr><td>Manhattan</td><td class="mono">—</td><td><span class="pill stop">unsupported</span> No L1 in CAGRA. Either fall back to the CPU builder for Manhattan collections, or accept an L2-built graph for an L1-scored index and measure how much recall that actually costs.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note">
+  <span class="tag">Worth measuring, not assuming</span>
+  The “build with L2, search with L1” shortcut is not obviously wrong — graph navigability under one
+  metric often transfers to a similar metric — but it is exactly the kind of thing that looks fine
+  on a benchmark dataset and degrades on real data. Treat it as an experiment, not a decision.
+</div>
+
+<h3>Problem 3 — Segments are bigger than GPUs</h3>
+
+<p>
+  A single segment with 1M points at 768 dimensions is 3&nbsp;GB in f32. CAGRA’s intermediate kNN
+  graph at degree 128 adds another 512&nbsp;MB, and the IVF-PQ or NN-descent build has its own
+  working set on top. Qdrant’s <code>max_segment_size</code> is unbounded by default, so segments of
+  several million points are routine.
+</p>
+
+<div class="grid3">
+  <div class="stat"><div class="v">3.07&nbsp;GB</div><div class="k">dataset, 1M × 768 f32</div></div>
+  <div class="stat"><div class="v">512&nbsp;MB</div><div class="k">intermediate kNN graph at degree 128 (<code>N·deg·4</code>)</div></div>
+  <div class="stat"><div class="v">128&nbsp;MB</div><div class="k">output CAGRA graph at degree 32</div></div>
+</div>
+
+<p>cuVS gives three escape routes, in increasing order of complexity:</p>
+
+<ol>
+  <li><strong>Host-memory dataset.</strong> There are <code>build()</code> overloads taking
+    <code>host_padded_dataset_view</code> / <code>host_standard_dataset_view</code>. The dataset
+    stays in RAM, cuVS streams it. Cheapest option, and the one to start with.</li>
+  <li><strong>ACE</strong> (Augmented Core Extraction) — partitioned build for datasets that do not
+    fit, optionally disk-backed via <code>build_dir</code>. Selectable through
+    <code>graph_build_params::ace_params</code>.</li>
+  <li><strong>Refuse and fall back.</strong> Estimate the requirement up front and let the CPU
+    builder take segments that are too big. Unglamorous and completely reasonable.</li>
+</ol>
+
+<h2><span class="num">§ 1.4</span>The quantized storage trap</h2>
+
+<p>
+  The task text lists “quantized vector storage” among the prepared inputs, and the obvious
+  intuition is: <em>we already spent CPU time compressing these, let cuVS build from the compressed
+  form and save bandwidth.</em> That intuition does not survive contact with either codebase.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:12rem">Qdrant has</th><th>cuVS wants</th><th>Verdict</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Scalar u8 (<code>EncodedVectorsU8</code>)</td>
+      <td>A <code>uint8</code> matrix</td>
+      <td><span class="pill warn">maybe</span> Layout is compatible in principle, but Qdrant’s scalar quantization stores per-vector offset/multiplier alongside the codes, and cuVS would treat the codes as raw uint8 values under a different metric. Needs an experiment before anyone relies on it.</td>
+    </tr>
+    <tr>
+      <td>Product quantization (<code>EncodedVectorsPQ</code>, own k-means)</td>
+      <td>Its own VPQ codebooks, computed internally</td>
+      <td><span class="pill stop">no</span> The two PQ implementations are unrelated. cuVS cannot read Qdrant codes; asking it to would mean writing a codebook translator, which is more work than sending f32.</td>
+    </tr>
+    <tr>
+      <td>Binary quantization (<code>EncodedVectorsBin&lt;u128&gt;</code>)</td>
+      <td><code>BitwiseHamming</code> over int8/uint8</td>
+      <td><span class="pill warn">maybe</span> Conceptually close, and CAGRA does support Hamming — but only via NN-descent or iterative build (IVF-PQ explicitly rejects it), and bit-packing conventions must be matched exactly.</td>
+    </tr>
+    <tr>
+      <td>TurboQuant (1–4 bits, rotation + Lloyd-Max)</td>
+      <td>—</td>
+      <td><span class="pill stop">no</span> Qdrant-specific. Worse: TQ can be the <em>primary</em> storage, meaning there is no full-precision data in the segment at all.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note bad">
+  <span class="tag">Recommendation</span>
+  <strong>Do not consume Qdrant’s quantized storage in v1.</strong> Send the full-precision (or f16)
+  vectors and let cuVS do its own compression internally if it wants to (CAGRA’s IVF-PQ build path
+  already quantizes on the fly). The only quantization question that genuinely must be answered is
+  the TurboQuant-primary case, because there the full-precision data does not exist — and the
+  honest answer there is probably “these segments keep the CPU builder”.
+</div>
+
+<h2><span class="num">§ 1.5</span>Coverage: how much of the work buys how much of the benefit</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 250" role="img" aria-label="Stacked bars comparing engineering effort against configuration coverage">
+      <text x="14" y="24" class="m s-soft" font-size="12" font-weight="700">ENGINEERING EFFORT</text>
+      <g>
+        <rect x="14"  y="36" width="150" height="30" rx="4" fill="var(--t1)"/>
+        <rect x="164" y="36" width="140" height="30" rx="0" fill="var(--t3)" opacity=".85"/>
+        <rect x="304" y="36" width="200" height="30" rx="0" fill="var(--t4)" opacity=".85"/>
+        <rect x="504" y="36" width="382" height="30" rx="4" fill="var(--rule-hard)" opacity=".6"/>
+      </g>
+      <g class="m" font-size="10.5" fill="#fff">
+        <text x="30" y="56">dense f32/f16/u8</text>
+        <text x="180" y="56">chunking</text>
+        <text x="320" y="56">metrics + id map + tests</text>
+      </g>
+      <text x="520" y="56" class="m s-soft" font-size="10.5">multivector · TurboQuant · quantized reuse · ACE</text>
+
+      <text x="14" y="110" class="m s-soft" font-size="12" font-weight="700">COLLECTIONS COVERED (rough, order-of-magnitude)</text>
+      <g>
+        <rect x="14"  y="122" width="700" height="30" rx="4" fill="var(--ok)" opacity=".8"/>
+        <rect x="714" y="122" width="172" height="30" rx="4" fill="var(--rule-hard)" opacity=".6"/>
+      </g>
+      <g class="m" font-size="10.5">
+        <text x="30" y="142" fill="#fff">plain dense single-vector collections — the overwhelming majority</text>
+        <text x="726" y="142" class="s-soft">the rest</text>
+      </g>
+
+      <line x1="504" y1="30" x2="504" y2="160" class="st-b" stroke-width="1.6" stroke-dasharray="5 4"/>
+      <text x="512" y="182" class="f-b m" font-size="11.5" font-weight="700">the useful stopping point</text>
+      <text x="512" y="200" class="s-soft" font-size="11.5">Everything left of this line is estimable, testable, and covers</text>
+      <text x="512" y="217" class="s-soft" font-size="11.5">almost every collection people actually run.</text>
+      <text x="14" y="240" class="s-faint" font-size="11">Bar widths are illustrative of proportion, not measured percentages.</text>
+    </svg>
+  </div>
+  <figcaption>
+    This is the shape of Task&nbsp;1: a modest core with a long optional tail. The scoping decision
+    to make explicitly, and early, is that the tail is <em>opt-out</em> — unsupported configurations
+    silently keep using the existing CPU builder rather than erroring.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 1.6</span>What actually has to be built</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1</td>
+      <td>Eligibility check: given a <code>VectorStorageEnum</code> + <code>Distance</code> + config, decide GPU or CPU</td>
+      <td><span class="pill ok">S</span></td>
+      <td>Pure function. Must default to “CPU” for anything unrecognised — a new storage variant added later must not silently take the GPU path.</td></tr>
+    <tr><td class="mono">2</td>
+      <td>Id map builder over <code>iter_internal_excluding(deleted_bitslice)</code></td>
+      <td><span class="pill ok">S</span></td>
+      <td>Two <code>Vec&lt;u32&gt;</code>. Property-test it against random deletion patterns.</td></tr>
+    <tr><td class="mono">3</td>
+      <td>Dense reader producing a contiguous host slab, using <code>for_each_in_dense_batch</code></td>
+      <td><span class="pill warn">M</span></td>
+      <td>Generic over <code>T: PrimitiveVectorElement</code>, so one implementation serves f32/f16/u8. Careful with <code>Cow</code> allocations in the hot loop.</td></tr>
+    <tr><td class="mono">4</td>
+      <td>DLPack adapter: <code>impl AsDlTensor</code> for that slab</td>
+      <td><span class="pill ok">S</span></td>
+      <td>The cuVS Rust crate documents this exact pattern; it is roughly 20 lines including the safety comment.</td></tr>
+    <tr><td class="mono">5</td>
+      <td>Memory-budget estimator + chunking / host-dataset / ACE decision</td>
+      <td><span class="pill warn">M</span></td>
+      <td>Needs a real VRAM query and a policy. The failure mode if you skip it is an OOM in a background optimizer thread.</td></tr>
+    <tr><td class="mono">6</td>
+      <td>f16 handling on the Rust side</td>
+      <td><span class="pill ok">S</span></td>
+      <td>Qdrant already uses <code>half::f16</code>; DLPack has a float16 dtype. Mostly a matter of getting the <code>DType</code> impl right.</td></tr>
+    <tr><td class="mono">7</td>
+      <td>Round-trip tests: build via CPU and via GPU on the same segment, compare recall</td>
+      <td><span class="pill warn">M</span></td>
+      <td>This is the test that catches id-mapping bugs. Nothing else will.</td></tr>
+    <tr><td class="mono">8</td>
+      <td><em>Optional:</em> TurboQuant decode path</td>
+      <td><span class="pill hard">L</span></td>
+      <td>Only if TQ-primary segments must be GPU-indexed. Lossy, and reintroduces a full-precision materialisation the storage was designed to avoid.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 1.7</span>Open questions for this task</h2>
+
+<ul class="checklist">
+  <li>Is the host→device copy cost material next to the CAGRA build itself? (For 3&nbsp;GB over PCIe 4.0 ×16 it is a few seconds — likely noise against a full graph build, but measure it before designing around it.)</li>
+  <li>Do we send f32, or downcast to f16 on the way out? Qdrant already has a <code>gpu_force_half_precision</code> setting for the Vulkan path — the same trade probably applies, halving transfer and VRAM at some recall cost.</li>
+  <li>Manhattan: fall back to CPU, or build with L2 and measure the damage?</li>
+  <li>TurboQuant-primary segments: CPU-only forever, or is a decode path worth it?</li>
+  <li>Does the eligibility check live in <code>segment</code> (near the storage enum) or in a new crate? This decides whether a cuVS dependency leaks into <code>lib/segment</code>’s compile graph — see Task&nbsp;5.</li>
+</ul>
+
+<h2><span class="num">§ 1.8</span>Verdict</h2>
+
+<div class="panel">
+  <div class="meterrow">
+    <span class="lbl">conceptual</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">You must understand Qdrant’s storage abstraction and DLPack. Neither is deep, but you need both.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">volume</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">A reader, a mapper, an adapter, a budget estimator, and the tests that make them trustworthy.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">unknowns</span>
+    <span class="meter lvl2"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></span>
+    <span class="why">Lowest of the five tasks. “Did the right bytes arrive?” is answerable by a test, not a benchmark.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">blast radius</span>
+    <span class="meter lvl2"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></span>
+    <span class="why">Read-only against existing storage. Nothing in Qdrant has to change shape.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">ops burden</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">Host and device memory pressure inside a background optimizer is a production concern, not a coding one.</span>
+  </div>
+</div>
+
+<p>
+  <span class="scorebadge lvl-warn"><b>13</b>/25</span>
+  &nbsp;<strong>Moderate, and the safest place to start.</strong> The core is a few hundred lines
+  over a stable trait, the correctness criterion is objective, and it is the prerequisite for every
+  other task. Its risk is not difficulty — it is scope drift into the 40% of the storage enum that
+  does not need to be supported at all.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>lib/segment/src/vector_storage/vector_storage_base.rs</code> (VectorStorageEnum:607, DenseVectorStorageRead:265, for_each_in_dense_batch:311) ·
+    <code>lib/segment/src/vector_storage/quantized/quantized_vectors/storage.rs:83</code> ·
+    <code>lib/segment/src/vector_storage/turbo/mod.rs</code> ·
+    <code>lib/segment/src/index/hnsw_index/hnsw/build.rs:225</code> ·
+    <code>lib/segment/src/spaces/simple.rs:178</code> ·
+    <code>cuvs/cpp/include/cuvs/neighbors/cagra.hpp:977–1160</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/cagra_build.cuh:2385</code> ·
+    <code>cuvs/rust/cuvs/src/dlpack.rs:89</code>
+  </p>
+  <p><a href="../00-overview/index.html">← Overview</a> · <a href="../02-parameter-conversion/index.html">Task 2 · Parameters →</a></p>
+</footer>
+
+</div>

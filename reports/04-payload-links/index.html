@@ -1,0 +1,433 @@
+<title>Task 4 · Payload Links on the GPU</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 4 of 5</p>
+    <h1>Task 4 — The extra links, and why this is the hard one</h1>
+    <p class="standfirst">
+      Qdrant does not build one HNSW graph per segment. It builds one, then builds dozens or
+      hundreds of small extra graphs over payload-correlated subsets and merges their links in. That
+      trick is what makes filtered search fast, it is specific to Qdrant, and it is structurally
+      incompatible with how CAGRA works. The task description marks this one optional. It is right
+      to.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html" aria-current="page">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+</ul>
+
+<p>
+  <span class="scorebadge lvl-stop"><b>21</b>/25 · hardest task in the set</span>
+  &nbsp;
+  <span class="pill stop">no clean solution</span>
+  <span class="pill ok">two documented escape hatches</span>
+</p>
+
+<h2><span class="num">§ 4.1</span>What the extra links are for</h2>
+
+<div class="primer">
+  <div class="c">
+    <p class="who">If you know cuVS, not Qdrant — read this first</p>
+    <p>Suppose a segment holds 1M points and a user searches with
+    <code>filter: tenant_id = 42</code>, which matches 3,000 of them. A graph search that only
+    accepts matching nodes now has to navigate a graph where 99.7% of edges lead somewhere
+    unusable. The matching points are scattered; the induced subgraph on them is almost certainly
+    disconnected. Recall collapses, or the engine gives up and brute-forces.</p>
+    <p>Qdrant’s answer: at <em>build</em> time, ask the payload index for “blocks” — sets of points
+    sharing a value — build a small HNSW over each block in isolation, and merge those links into
+    the main graph. Now the filtered subgraph is connected <em>by construction</em>, because it has
+    its own edges.</p>
+  </div>
+  <div class="q">
+    <p class="who">If you know Qdrant, not cuVS — read this first</p>
+    <p>cuVS has filtering, but it is an entirely different mechanism: a bitset passed at
+    <em>search</em> time (<code>cuvsCagraSearchFiltered</code>). The graph is built once, over
+    everything, and the filter just rejects candidates during traversal. There is no notion of
+    “build a graph over this subset and fold it into the big one”.</p>
+    <p>So Task&nbsp;4 is not “find the cuVS API for this”. There is no such API, and there is no
+    reason there would be — the technique is Qdrant’s.</p>
+  </div>
+</div>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 300" role="img" aria-label="Diagram showing how filtered search fails on a plain HNSW graph and how payload-block links repair it">
+      <!-- left: plain graph -->
+      <text x="14" y="22" class="m s-soft" font-size="12" font-weight="700">PLAIN HNSW, FILTERED SEARCH</text>
+      <g>
+        <!-- non matching nodes -->
+        <g fill="var(--rule-hard)">
+          <circle cx="60"  cy="70"  r="6"/><circle cx="120" cy="52" r="6"/><circle cx="180" cy="86" r="6"/>
+          <circle cx="98"  cy="120" r="6"/><circle cx="165" cy="140" r="6"/><circle cx="45"  cy="160" r="6"/>
+          <circle cx="215" cy="118" r="6"/><circle cx="140" cy="185" r="6"/><circle cx="70"  cy="210" r="6"/>
+          <circle cx="205" cy="196" r="6"/><circle cx="255" cy="72"  r="6"/><circle cx="250" cy="160" r="6"/>
+        </g>
+        <!-- edges -->
+        <g class="st-rule" stroke-width="1.1" opacity=".65">
+          <line x1="60" y1="70" x2="120" y2="52"/><line x1="120" y1="52" x2="180" y2="86"/>
+          <line x1="180" y1="86" x2="215" y2="118"/><line x1="98" y1="120" x2="60" y2="70"/>
+          <line x1="98" y1="120" x2="165" y2="140"/><line x1="45" y1="160" x2="98" y2="120"/>
+          <line x1="165" y1="140" x2="215" y2="118"/><line x1="140" y1="185" x2="165" y2="140"/>
+          <line x1="70" y1="210" x2="45" y2="160"/><line x1="205" y1="196" x2="140" y2="185"/>
+          <line x1="255" y1="72" x2="180" y2="86"/><line x1="250" y1="160" x2="215" y2="118"/>
+          <line x1="250" y1="160" x2="205" y2="196"/><line x1="70" y1="210" x2="140" y2="185"/>
+        </g>
+        <!-- matching nodes -->
+        <g fill="var(--qdrant)">
+          <circle cx="88"  cy="90"  r="7"/><circle cx="190" cy="60" r="7"/>
+          <circle cx="122" cy="165" r="7"/><circle cx="232" cy="145" r="7"/>
+          <circle cx="60"  cy="188" r="7"/>
+        </g>
+      </g>
+      <text x="14" y="248" class="s-soft" font-size="11.5">Matching points (red) have no edges <tspan font-style="italic">to each other</tspan>.</text>
+      <text x="14" y="266" class="s-soft" font-size="11.5">Every path between them runs through rejected nodes.</text>
+      <text x="14" y="286" class="m" fill="var(--stop)" font-size="11" font-weight="700">→ search stalls or falls back to full scan</text>
+
+      <!-- divider -->
+      <line x1="330" y1="14" x2="330" y2="290" class="st-rule" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+      <!-- middle: with extra links -->
+      <text x="356" y="22" class="m f-q" font-size="12" font-weight="700">+ PAYLOAD-BLOCK LINKS</text>
+      <g transform="translate(342,0)">
+        <g fill="var(--rule-hard)">
+          <circle cx="60"  cy="70"  r="6"/><circle cx="120" cy="52" r="6"/><circle cx="180" cy="86" r="6"/>
+          <circle cx="98"  cy="120" r="6"/><circle cx="165" cy="140" r="6"/><circle cx="45"  cy="160" r="6"/>
+          <circle cx="215" cy="118" r="6"/><circle cx="140" cy="185" r="6"/><circle cx="70"  cy="210" r="6"/>
+          <circle cx="205" cy="196" r="6"/><circle cx="255" cy="72"  r="6"/><circle cx="250" cy="160" r="6"/>
+        </g>
+        <g class="st-rule" stroke-width="1.1" opacity=".4">
+          <line x1="60" y1="70" x2="120" y2="52"/><line x1="120" y1="52" x2="180" y2="86"/>
+          <line x1="180" y1="86" x2="215" y2="118"/><line x1="98" y1="120" x2="60" y2="70"/>
+          <line x1="98" y1="120" x2="165" y2="140"/><line x1="45" y1="160" x2="98" y2="120"/>
+          <line x1="165" y1="140" x2="215" y2="118"/><line x1="140" y1="185" x2="165" y2="140"/>
+          <line x1="70" y1="210" x2="45" y2="160"/><line x1="205" y1="196" x2="140" y2="185"/>
+        </g>
+        <!-- extra links -->
+        <g stroke="var(--qdrant)" stroke-width="2">
+          <line x1="88" y1="90" x2="190" y2="60"/>
+          <line x1="88" y1="90" x2="122" y2="165"/>
+          <line x1="122" y1="165" x2="232" y2="145"/>
+          <line x1="122" y1="165" x2="60" y2="188"/>
+          <line x1="190" y1="60" x2="232" y2="145"/>
+        </g>
+        <g fill="var(--qdrant)">
+          <circle cx="88"  cy="90"  r="7"/><circle cx="190" cy="60" r="7"/>
+          <circle cx="122" cy="165" r="7"/><circle cx="232" cy="145" r="7"/>
+          <circle cx="60"  cy="188" r="7"/>
+        </g>
+      </g>
+      <text x="356" y="248" class="s-soft" font-size="11.5">A small HNSW built over just the matching subset,</text>
+      <text x="356" y="266" class="s-soft" font-size="11.5">merged into the same link lists.</text>
+      <text x="356" y="286" class="m" fill="var(--ok)" font-size="11" font-weight="700">→ filtered search stays on the graph</text>
+
+      <!-- divider -->
+      <line x1="660" y1="14" x2="660" y2="290" class="st-rule" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+      <!-- right: what cuvs offers -->
+      <text x="686" y="22" class="m f-c" font-size="12" font-weight="700">WHAT cuVS OFFERS INSTEAD</text>
+      <text x="686" y="52" class="s-ink" font-size="12">A search-time bitset.</text>
+      <text x="686" y="76" class="s-soft" font-size="11.5">The graph is unchanged; candidates</text>
+      <text x="686" y="93" class="s-soft" font-size="11.5">that fail the filter are discarded</text>
+      <text x="686" y="110" class="s-soft" font-size="11.5">during traversal.</text>
+      <text x="686" y="140" class="s-soft" font-size="11.5">This is the left-hand picture with a</text>
+      <text x="686" y="157" class="s-soft" font-size="11.5">faster rejection test — not the</text>
+      <text x="686" y="174" class="s-soft" font-size="11.5">middle picture.</text>
+      <text x="686" y="206" class="s-soft" font-size="11.5">It works because CAGRA’s search</text>
+      <text x="686" y="223" class="s-soft" font-size="11.5">explores from many seeds in parallel</text>
+      <text x="686" y="240" class="s-soft" font-size="11.5">and can afford the waste.</text>
+      <text x="686" y="272" class="m s-faint" font-size="11">rust/cuvs/src/neighbors/filters.rs</text>
+      <text x="686" y="288" class="m s-faint" font-size="11">cuvsCagraSearchFiltered</text>
+    </svg>
+  </div>
+  <figcaption>
+    Qdrant’s technique changes the graph; cuVS’s changes the traversal. Neither is wrong — they are
+    answers to the same problem under different constraints. The consequence for this project is
+    that there is nothing on the cuVS side to “use” for Task&nbsp;4.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 4.2</span>What Qdrant actually does today, in detail</h2>
+
+<p>
+  The mechanism in <code>HNSWIndex::build</code> is more sophisticated than “build a graph per
+  value”, and every piece of that sophistication is something a cuVS implementation would have to
+  reproduce or discard:
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:15rem">Step</th><th>What it does</th><th>Why it matters here</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>Measure main-graph connectivity</td>
+      <td>Samples the main graph three times at a percolation threshold derived from its measured
+        average level-0 degree, and records the worst case.</td>
+      <td>A cuVS-built main graph has different connectivity characteristics, so these thresholds
+        are calibrated against a graph that no longer exists.</td>
+    </tr>
+    <tr>
+      <td>Enumerate blocks</td>
+      <td><code>for_each_payload_block(field, full_scan_threshold, …)</code> per indexed field.</td>
+      <td>The number of blocks is data-dependent and unbounded — a tenant field yields one per
+        tenant.</td>
+    </tr>
+    <tr>
+      <td>Skip blocks that are too big</td>
+      <td>Blocks above <code>N / avg_degree × 4</code> are skipped — beyond that size the main graph
+        already connects them.</td>
+      <td>Fine, and cheap to reproduce.</td>
+    </tr>
+    <tr>
+      <td>Skip blocks that are too small</td>
+      <td>Blocks with fewer points than <code>full_scan_threshold / 4</code> are skipped — brute
+        force is faster anyway.</td>
+      <td>This is the only thing keeping the block count from exploding. It also means surviving
+        blocks are still small in GPU terms.</td>
+    </tr>
+    <tr>
+      <td>Skip well-connected blocks</td>
+      <td>For non-tenant fields after the first, samples the block’s connectivity in the existing
+        graph and skips it if it is already above the required threshold.</td>
+      <td>An adaptive, sequential decision — each block’s skip depends on links merged by previous
+        blocks. Not parallelisable across blocks without changing semantics.</td>
+    </tr>
+    <tr>
+      <td>Build and merge</td>
+      <td>A fresh <code>GraphLayersBuilder</code> over just those points, with a condition checker
+        restricting search to the block, then <code>merge_from_other</code>.</td>
+      <td>The merge <em>appends</em> non-duplicate links, so a node’s level-0 list can exceed
+        <code>m0</code>. Qdrant’s format tolerates this; a fixed-degree representation does not.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note warn">
+  <span class="tag">The detail that decides the task</span>
+  Block selection is <strong>sequential and adaptive</strong>: whether block <em>k</em> gets built
+  depends on the links that blocks 1..<em>k−1</em> already merged in. A GPU strategy that batches all
+  blocks to amortise launch overhead has to give this up — which means either accepting more blocks
+  than Qdrant would build, or re-deriving the skip logic. Neither is free.
+</div>
+
+<h2><span class="num">§ 4.3</span>Why CAGRA is the wrong tool for this shape of work</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 330" role="img" aria-label="Comparison of one large CAGRA build against many small per-block builds">
+      <text x="14" y="24" class="m f-c" font-size="12" font-weight="700">WHAT CAGRA IS BUILT FOR</text>
+      <rect x="14" y="38" width="400" height="86" rx="8" class="s-panel st-c" stroke-width="1.6"/>
+      <text x="30" y="64" class="s-ink" font-size="13">One build. Millions of rows.</text>
+      <text x="30" y="86" class="s-soft" font-size="11.5">Saturates thousands of CUDA cores for seconds or minutes.</text>
+      <text x="30" y="106" class="s-soft" font-size="11.5">Launch overhead is a rounding error.</text>
+
+      <text x="474" y="24" class="m" fill="var(--stop)" font-size="12" font-weight="700">WHAT TASK 4 ASKS FOR</text>
+      <rect x="474" y="38" width="412" height="86" rx="8" class="s-panel" stroke="var(--stop)" stroke-width="1.6"/>
+      <text x="490" y="64" class="s-ink" font-size="13">Hundreds to thousands of builds. Thousands of rows each.</text>
+      <text x="490" y="86" class="s-soft" font-size="11.5">Each one gathers a scattered sub-matrix, transfers it, builds,</text>
+      <text x="490" y="106" class="s-soft" font-size="11.5">copies a graph back, and remaps ids — for a few thousand points.</text>
+
+      <text x="14" y="162" class="m s-soft" font-size="12" font-weight="700">AND THE SMALL BUILDS DEGRADE</text>
+      <g font-size="11.5">
+        <rect x="14" y="176" width="872" height="52" rx="8" class="s-sunk st-rule" stroke-width="1.2"/>
+        <text x="30" y="198" class="s-ink">check_graph_degree() silently clamps: intermediate_graph_degree ≥ dataset_size becomes dataset_size − 1,</text>
+        <text x="30" y="217" class="s-ink">and graph_degree is then reduced to match. NN-descent additionally rounds degrees up to a multiple of 32.</text>
+
+        <rect x="14" y="238" width="872" height="52" rx="8" class="s-sunk st-rule" stroke-width="1.2"/>
+        <text x="30" y="260" class="s-ink">A 3,000-point block asked for intermediate degree 28 is fine; a 900-point block with a large m is not.</text>
+        <text x="30" y="279" class="s-ink">The parameter mapping validated in Task 2 for million-row datasets does not carry to thousand-row blocks.</text>
+      </g>
+
+      <text x="14" y="318" class="s-faint" font-size="11">cuvs/cpp/src/neighbors/detail/cagra/cagra_build.cuh:150 · cuvs/cpp/src/neighbors/detail/nn_descent.cuh:1357</text>
+    </svg>
+  </div>
+  <figcaption>
+    This is not a tuning problem. CAGRA’s whole design — build a kNN graph over the entire dataset,
+    then prune it globally — assumes the dataset is large enough to justify the machinery. Payload
+    blocks are, by Qdrant’s own construction, deliberately small.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 4.4</span>The uncomfortable comparison with the Vulkan path</h2>
+
+<p>
+  Qdrant’s existing GPU indexing <em>does</em> support payload links:
+  <code>build_filtered_graph_on_gpu</code> runs the same per-block flow on the GPU, reusing the
+  already-uploaded vectors via a shared <code>GpuInsertContext</code>. It can do this because the
+  Vulkan implementation is an <strong>HNSW insertion kernel</strong> — it does exactly what the CPU
+  builder does, with a condition checker, just in parallel.
+</p>
+
+<p>
+  cuVS is not that. CAGRA is a different algorithm that produces an HNSW-shaped artefact. So on this
+  specific capability, switching from Vulkan to cuVS is a <strong>step backwards</strong> unless
+  Task&nbsp;4 is solved — and that should be stated plainly when comparing the two GPU paths, because
+  a benchmark on unfiltered search will not show it.
+</p>
+
+<div class="note bad">
+  <span class="tag">Worth saying out loud</span>
+  If a cuVS path ships without payload links and a Vulkan path ships with them, then for
+  filter-heavy workloads — multi-tenant collections above all, which are a large share of real
+  Qdrant deployments — the “faster” GPU path can produce a materially worse index. The comparison
+  benchmark has to include filtered queries or it will mislead.
+</div>
+
+<h2><span class="num">§ 4.5</span>The three ways forward</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:14rem">Option</th><th>What it means</th><th>Assessment</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>A · Per-block CAGRA builds</strong><br><span class="srcref">the literal reading of Task 4</span></td>
+      <td>For each surviving block: gather the sub-matrix, build a CAGRA index over it, pull the
+        graph, remap local→global ids, merge into the main link lists.</td>
+      <td><span class="pill stop">high effort, low expected payoff</span> Sequential adaptive skip
+        logic has to be reworked, per-block parameters have to be re-derived, and the workload shape
+        is the one CAGRA is worst at. Worth a measurement, not a commitment.</td>
+    </tr>
+    <tr>
+      <td><strong>B · Skip extra links, rely on ACORN</strong><br><span class="srcref">named in the task text</span></td>
+      <td>Build only the main graph. Filtered search uses ACORN’s two-hop expansion through
+        non-matching neighbours instead of dedicated edges.</td>
+      <td><span class="pill warn">plausible, changes user-visible behaviour</span> ACORN exists in
+        Qdrant today (<code>search_on_level_acorn</code>) but is <strong>opt-in and off by
+        default</strong>, and only engages below a selectivity threshold (0.4 by default). Making it
+        the filtering story for cuVS-built indexes means a per-index behaviour difference users can
+        observe.</td>
+    </tr>
+    <tr>
+      <td><strong>C · Hybrid: main graph on GPU, payload links on CPU</strong><br><span class="srcref">also named in the task text</span></td>
+      <td>cuVS builds level 0 for the whole segment. Qdrant’s existing CPU (or Vulkan) code builds
+        and merges the payload subgraphs on top, exactly as it does now.</td>
+      <td><span class="pill ok">recommended default</span> Nothing new has to be invented. The GPU
+        wins where it wins (the big graph), the existing code keeps working where it already works,
+        and no user-visible semantics change.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Why C is not a cop-out</h3>
+
+<p>
+  Option C has a real technical objection worth answering: the payload-block builder searches the
+  <em>main graph</em> to place its links, so it needs the CAGRA-built graph to be a usable HNSW
+  graph first. That is true — and it is exactly what Task&nbsp;3 has to deliver anyway. If Task&nbsp;3
+  succeeds, option C works with no additional research. If Task&nbsp;3 fails, option A was never
+  going to work either.
+</p>
+
+<p>
+  The second objection is Amdahl’s law: if payload-link construction is a large fraction of total
+  build time, leaving it on the CPU caps the speedup. That is a measurement, and it is one of the
+  first things the P0/P1 phases should record — <em>before</em> anyone invests in option A.
+</p>
+
+<h2><span class="num">§ 4.6</span>What actually has to be built</h2>
+
+<p class="lede">Under option C (recommended):</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1</td><td>Let the payload-link phase run against a graph it did not build</td><td><span class="pill warn">M</span></td>
+      <td>Today the phase inherits a live <code>GraphLayersBuilder</code> straight from the main build. A CAGRA-sourced graph has to be materialised into the same structure first — which is Task 3’s job, so mostly a matter of ordering.</td></tr>
+    <tr><td class="mono">2</td><td>Recalibrate the connectivity heuristics</td><td><span class="pill warn">M</span></td>
+      <td><code>get_average_connectivity_on_level(0)</code> and the percolation threshold are computed from the main graph. On a fixed-degree CAGRA graph, average degree is <em>exactly</em> <code>graph_degree</code>, which makes the estimate trivially correct — but the distribution it was tuned against is gone. Re-check the skip thresholds rather than assuming they transfer.</td></tr>
+    <tr><td class="mono">3</td><td>Benchmarks with filters, not just without</td><td><span class="pill warn">M</span></td>
+      <td>Non-negotiable. Without them the GPU path looks better than it is.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p class="lede">If option A is attempted anyway (as an experiment):</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">4</td><td>Sub-matrix gather + per-block id maps</td><td><span class="pill warn">M</span></td><td>A second id-mapping layer nested inside Task 1’s.</td></tr>
+    <tr><td class="mono">5</td><td>Per-block parameter derivation for tiny datasets</td><td><span class="pill hard">L</span></td><td>Task 2 all over again, in a regime where cuVS’s heuristics were not designed to operate.</td></tr>
+    <tr><td class="mono">6</td><td>Batching strategy that preserves or replaces the adaptive skip logic</td><td><span class="pill hard">L</span></td><td>The genuinely novel part, and the reason this is a research item.</td></tr>
+    <tr><td class="mono">7</td><td>Merge semantics for fixed-degree block graphs</td><td><span class="pill warn">M</span></td><td>Merging appends links; a block graph of uniform degree <em>k</em> adds up to <em>k</em> links to every one of its members.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 4.7</span>Open questions for this task</h2>
+
+<ul class="checklist">
+  <li>What fraction of total index build time is the payload-link phase, on a realistic multi-tenant collection? Everything about this task’s priority follows from that number, and nobody has it yet.</li>
+  <li>How many blocks actually survive the skip filters in practice? Tens, or thousands?</li>
+  <li>Is ACORN good enough to replace extra links outright — for any workload, or only for some selectivity ranges? If it is, Task 4 shrinks to a configuration decision.</li>
+  <li>Can the block subgraphs stay on the Vulkan path while the main graph moves to cuVS? Technically both GPU backends would be active in the same process — which is a packaging and device-management question (Task 5) more than an algorithmic one.</li>
+  <li>Does the percolation-based skip logic still hold when the main graph has uniform degree? Its derivation assumes a random-graph model whose parameter is the <em>average</em> degree.</li>
+</ul>
+
+<h2><span class="num">§ 4.8</span>Verdict</h2>
+
+<div class="panel">
+  <div class="meterrow">
+    <span class="lbl">conceptual</span>
+    <span class="meter lvl5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+    <span class="why">Filterable HNSW, percolation thresholds, CAGRA’s build model and ACORN — all at once, and no reference implementation anywhere.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">volume</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">Under option A: a nested id-mapping layer, a batching scheduler, and a second parameter regime.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">unknowns</span>
+    <span class="meter lvl5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+    <span class="why">Nobody knows whether thousands of small CAGRA builds beat the CPU. The structural argument says probably not.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">blast radius</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">Touches filtered search quality — the thing Qdrant’s filterable-HNSW work was built to protect.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">ops burden</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">Many small GPU allocations in a long-lived background process is its own class of problem.</span>
+  </div>
+</div>
+
+<p>
+  <span class="scorebadge lvl-stop"><b>21</b>/25</span>
+  &nbsp;<strong>The task to defer, deliberately and on the record.</strong> Option C costs almost
+  nothing extra, preserves every guarantee Qdrant currently makes about filtered search, and leaves
+  option A available later as a measured experiment rather than a dependency. The one thing not to
+  do is ship a cuVS path that quietly drops payload links and only benchmark it without filters.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>qdrant/lib/segment/src/index/hnsw_index/hnsw/build.rs:355–535</code> (connectivity sampling, block loop, <code>build_filtered_graph</code>) ·
+    <code>graph_layers_builder.rs:346</code> (<code>merge_from_other</code>) ·
+    <code>graph_layers.rs:154</code> (<code>search_on_level_acorn</code>) ·
+    <code>types.rs:619–649</code> (<code>AcornSearchParams</code>, default max_selectivity 0.4) ·
+    <code>index/field_index/mod.rs:58</code> (<code>PayloadBlockCondition</code>) ·
+    <code>index/hnsw_index/hnsw/gpu_build.rs:74</code> (<code>build_filtered_graph_on_gpu</code>) ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/cagra_build.cuh:150</code> ·
+    <code>cuvs/rust/cuvs/src/neighbors/filters.rs</code> ·
+    <a href="https://qdrant.tech/articles/filterable-hnsw/">qdrant.tech/articles/filterable-hnsw</a>
+  </p>
+  <p><a href="../03-graph-conversion/index.html">← Task 3 · Graph out</a> · <a href="../05-qdrant-integration/index.html">Task 5 · Integration →</a></p>
+</footer>
+
+</div>

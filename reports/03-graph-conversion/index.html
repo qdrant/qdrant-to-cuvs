@@ -1,0 +1,400 @@
+<title>Task 3 · CAGRA Graph into Qdrant’s Format</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 3 of 5</p>
+    <h1>Task 3 — Turning a CAGRA graph into a Qdrant HNSW index</h1>
+    <p class="standfirst">
+      Two problems wearing one name. The first — writing the bytes — is well-supported on both
+      sides and mostly a matter of not making mistakes. The second — a flat, fixed-degree graph has
+      no hierarchy and no entry point, and Qdrant’s search assumes both — is the real content of
+      this task, and the place where the project can quietly fail on recall instead of loudly
+      failing on a compile error.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html" aria-current="page">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+</ul>
+
+<p>
+  <span class="scorebadge lvl-hard"><b>16</b>/25 · hard</span>
+  &nbsp;
+  <span class="pill ok">serialization: solved by existing APIs</span>
+  <span class="pill stop">hierarchy: genuinely open</span>
+</p>
+
+<h2><span class="num">§ 3.1</span>What each side has</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 420" role="img" aria-label="Side by side comparison of the CAGRA graph structure and Qdrant's layered HNSW graph structure">
+      <!-- CAGRA side -->
+      <text x="14" y="24" class="m f-c" font-size="12" font-weight="700">WHAT CAGRA HANDS YOU</text>
+      <text x="14" y="44" class="s-soft" font-size="12">cuvsCagraIndexGetGraph → DLPack tensor, device memory, zero-copy</text>
+
+      <g class="m" font-size="10.5">
+        <text x="14" y="72" class="s-faint">row = node id</text>
+        <text x="112" y="72" class="s-faint">exactly graph_degree neighbours, every row</text>
+      </g>
+      <g>
+        <rect x="14" y="80" width="86" height="24" rx="4" class="s-sunk st-rule"/><text x="57" y="97" text-anchor="middle" class="m s-soft" font-size="11">node 0</text>
+        <rect x="106" y="80" width="300" height="24" rx="4" class="s-panel st-c" stroke-width="1.3"/>
+        <text x="118" y="97" class="m s-ink" font-size="11">14 · 209 · 3 · 88 · 41 · 517 · 6 · 190 · …</text>
+
+        <rect x="14" y="110" width="86" height="24" rx="4" class="s-sunk st-rule"/><text x="57" y="127" text-anchor="middle" class="m s-soft" font-size="11">node 1</text>
+        <rect x="106" y="110" width="300" height="24" rx="4" class="s-panel st-c" stroke-width="1.3"/>
+        <text x="118" y="127" class="m s-ink" font-size="11">7 · 0 · 455 · 12 · 33 · 901 · 77 · 21 · …</text>
+
+        <rect x="14" y="140" width="86" height="24" rx="4" class="s-sunk st-rule"/><text x="57" y="157" text-anchor="middle" class="m s-soft" font-size="11">node 2</text>
+        <rect x="106" y="140" width="300" height="24" rx="4" class="s-panel st-c" stroke-width="1.3"/>
+        <text x="118" y="157" class="m s-ink" font-size="11">88 · 41 · 1 · 302 · 5 · 66 · 410 · 9 · …</text>
+
+        <text x="106" y="182" class="s-faint m" font-size="11">⋮  uint32, row-major, N × graph_degree</text>
+      </g>
+
+      <g font-size="11.5">
+        <text x="14" y="216" class="s-soft">· one level, flat</text>
+        <text x="14" y="234" class="s-soft">· uniform degree, no variable-length rows</text>
+        <text x="14" y="252" class="s-soft">· no entry point — CAGRA search starts from random seeds</text>
+        <text x="14" y="270" class="s-soft">· ids are dense CAGRA row indices, not Qdrant offsets</text>
+      </g>
+
+      <!-- divider -->
+      <line x1="452" y1="14" x2="452" y2="400" class="st-rule" stroke-width="1.2" stroke-dasharray="4 4"/>
+
+      <!-- Qdrant side -->
+      <text x="474" y="24" class="m f-q" font-size="12" font-weight="700">WHAT QDRANT NEEDS</text>
+      <text x="474" y="44" class="s-soft" font-size="12">Vec&lt;Vec&lt;Vec&lt;u32&gt;&gt;&gt; — per point, per level, variable length</text>
+
+      <!-- pyramid -->
+      <g>
+        <rect x="474" y="62" width="60" height="20" rx="3" class="s-panel st-q" stroke-width="1.3"/>
+        <text x="544" y="77" class="s-soft m" font-size="10.5">level 3 — 1 point, m links</text>
+
+        <rect x="474" y="88" width="130" height="20" rx="3" class="s-panel st-q" stroke-width="1.3"/>
+        <text x="614" y="103" class="s-soft m" font-size="10.5">level 2 — few points</text>
+
+        <rect x="474" y="114" width="230" height="20" rx="3" class="s-panel st-q" stroke-width="1.3"/>
+        <text x="714" y="129" class="s-soft m" font-size="10.5">level 1 — ~N/m points</text>
+
+        <rect x="474" y="140" width="418" height="30" rx="3" class="s-panel st-q" stroke-width="2"/>
+        <text x="484" y="160" class="s-ink m" font-size="11">level 0 — every point, up to m0 links each</text>
+      </g>
+
+      <g font-size="11.5">
+        <text x="474" y="200" class="s-soft">· a point at level L has entries at every level 0..L</text>
+        <text x="474" y="218" class="s-soft">· link lists are variable length (heuristic pruning, then merges)</text>
+        <text x="474" y="236" class="s-soft">· one entry point per graph, stored in graph.bin</text>
+        <text x="474" y="254" class="s-soft">· deleted points still need a level-0 slot — an empty one</text>
+      </g>
+
+      <!-- files -->
+      <rect x="474" y="278" width="418" height="112" rx="8" class="s-sunk st-rule" stroke-width="1.2"/>
+      <text x="488" y="299" class="m s-soft" font-size="11" font-weight="700">ON DISK — three files per index</text>
+      <text x="488" y="320" class="m s-ink" font-size="11.5">links_compressed.bin</text>
+      <text x="488" y="335" class="s-soft" font-size="10.5">level-sorted, reindexed, delta + bit-packed links</text>
+      <text x="488" y="356" class="m s-ink" font-size="11.5">graph.bin</text>
+      <text x="488" y="371" class="s-soft" font-size="10.5">m, m0, ef_construct, entry points</text>
+      <text x="700" y="356" class="m s-ink" font-size="11.5">hnsw_config.json</text>
+      <text x="700" y="371" class="s-soft" font-size="10.5">index-level configuration</text>
+
+      <text x="14" y="300" class="s-ink" font-size="12" font-weight="600">The gap is not the file format.</text>
+      <text x="14" y="320" class="s-soft" font-size="12">It is everything in the right-hand list that the</text>
+      <text x="14" y="338" class="s-soft" font-size="12">left-hand structure simply does not contain.</text>
+      <text x="14" y="372" class="s-faint" font-size="11">c/include/cuvs/neighbors/cagra.h:610</text>
+      <text x="14" y="388" class="s-faint" font-size="11">segment/src/index/hnsw_index/graph_links/mod.rs</text>
+    </svg>
+  </div>
+  <figcaption>
+    The serialized Qdrant format is genuinely intricate — points sorted by level, a reindex table, a
+    per-level offsets array, the first <code>m</code> links of each list sorted and delta-encoded at
+    a computed bit width, the rest bit-packed at a fixed width, and optionally the point’s own
+    vector inlined ahead of its links. None of that has to be re-implemented; see §3.2.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 3.2</span>The easy half: you do not write the format yourself</h2>
+
+<p>
+  Qdrant already has two entry points that accept a pre-computed graph, both added for the existing
+  Vulkan GPU builder:
+</p>
+
+<pre><code>// per point — the same call the Vulkan path uses
+GraphLayersBuilder::add_new_point(point_id, links_by_level: Vec&lt;Vec&lt;PointOffsetType&gt;&gt;)
+
+// or, all at once
+serialize_graph_links(edges: Vec&lt;Vec&lt;Vec&lt;PointOffsetType&gt;&gt;&gt;,
+                      format_param, hnsw_m, writer) -&gt; OperationResult&lt;()&gt;</code></pre>
+
+<p>
+  So the write path is: produce a <code>Vec&lt;Vec&lt;Vec&lt;u32&gt;&gt;&gt;</code> in Qdrant id space,
+  hand it over, and let the existing serializer deal with bit-packing, level sorting and the
+  headers. That removes an entire category of risk — nobody has to reverse-engineer
+  <code>HeaderCompressed</code> or reimplement <code>pack_links</code>.
+</p>
+
+<div class="note good">
+  <span class="tag">Do not go through hnswlib</span>
+  cuVS offers <code>serialize_to_hnswlib</code> and <code>hnsw::from_cagra</code>, which write an
+  hnswlib-format file. It is tempting as a “standard” intermediate, but for Qdrant it is strictly
+  worse: it forces a filesystem round-trip (the <code>hierarchy = NONE</code> path literally writes
+  to <code>/tmp/&lt;random&gt;.bin</code> and reads it back), it interleaves the vectors with the
+  links, and it uses hnswlib’s conventions rather than Qdrant’s.
+  <code>cuvsCagraIndexGetGraph</code> hands you the adjacency matrix directly as a zero-copy device
+  view — one <code>cudaMemcpy</code> and you are in Qdrant’s data model.
+</div>
+
+<h2><span class="num">§ 3.3</span>Sanitization: small, dull, and the source of the worst bugs</h2>
+
+<p>
+  A CAGRA row is <code>graph_degree</code> raw <code>uint32</code> values. Before those become
+  Qdrant links, each row needs a pass that:
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:16rem">Check</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td>drop self-references</td><td>Qdrant’s search and its debug assertions do not expect a node to link to itself.</td></tr>
+    <tr><td>de-duplicate</td><td>A duplicated neighbour wastes a slot and skews the degree statistics Qdrant computes from the graph.</td></tr>
+    <tr><td>drop out-of-range ids</td><td>CAGRA’s intermediate representations use values ≥ <code>graph_size</code> as invalid markers; the pruning code explicitly tests for them. Assume they can survive into a row and reject them rather than trusting they cannot.</td></tr>
+    <tr><td>remap dense → Qdrant offsets</td><td>Using the id map from Task&nbsp;1. A bug here produces a graph that loads, searches, and returns wrong answers.</td></tr>
+    <tr><td>emit an empty level-0 list for every deleted point</td><td>The serializer indexes <code>point_count_by_level[point.len() - 1]</code>, so every point in <code>0..total_vector_count</code> must have at least one level — deleted ones included, with no links. Qdrant’s own builder guarantees this by construction; a converter has to do it deliberately.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 3.4</span>The hard half: where does the hierarchy come from?</h2>
+
+<p>
+  Qdrant’s search is: start at the entry point on the top level, greedily descend to level 0, then
+  run a beam search of width <code>ef</code>. CAGRA’s search is: sample several random starting
+  nodes, expand in parallel, no levels involved. The hierarchy is not decoration — it is what makes
+  a <em>single-entry greedy</em> search reach the right neighbourhood in a bounded number of hops.
+</p>
+
+<p>
+  Drop a flat CAGRA graph into level 0, pick one node as the entry point, and you have asked
+  Qdrant’s search to do something CAGRA’s graph was never shaped for. It will work — the graph is
+  connected, especially with <code>guarantee_connectivity</code>’s MST pass — but the number of hops
+  from an arbitrary entry to the query neighbourhood is exactly the thing hierarchies exist to
+  bound.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 470" role="img" aria-label="Decision tree comparing three ways to give a CAGRA graph an HNSW hierarchy">
+      <defs>
+        <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-soft)"/>
+        </marker>
+      </defs>
+
+      <rect x="330" y="14" width="260" height="48" rx="8" class="s-panel st-b" stroke-width="1.8"/>
+      <text x="460" y="36" text-anchor="middle" class="s-ink" font-size="13" font-weight="600">flat CAGRA graph, N × degree</text>
+      <text x="460" y="54" text-anchor="middle" class="s-soft" font-size="11.5">needs levels + an entry point</text>
+
+      <g class="st-soft" stroke-width="1.4" fill="none" marker-end="url(#a3)">
+        <path d="M 400 64 C 400 90, 160 90, 160 110"/>
+        <path d="M 460 64 L 460 110"/>
+        <path d="M 520 64 C 520 90, 760 90, 760 110"/>
+      </g>
+
+      <!-- Option A -->
+      <rect x="14" y="114" width="292" height="290" rx="9" class="s-panel st-rule" stroke-width="1.4"/>
+      <text x="30" y="138" class="m s-ink" font-size="12" font-weight="700">A · FLAT</text>
+      <text x="30" y="158" class="s-soft" font-size="11.5">Everything at level 0. One entry</text>
+      <text x="30" y="175" class="s-soft" font-size="11.5">point, arbitrarily chosen.</text>
+      <text x="30" y="204" class="m" fill="var(--ok)" font-size="11" font-weight="700">COST</text>
+      <text x="30" y="222" class="s-soft" font-size="11.5">Nearly zero. This is the spike.</text>
+      <text x="30" y="250" class="m" fill="var(--stop)" font-size="11" font-weight="700">RISK</text>
+      <text x="30" y="268" class="s-soft" font-size="11.5">Long greedy walks from a bad entry.</text>
+      <text x="30" y="285" class="s-soft" font-size="11.5">Recall may hold and latency may not,</text>
+      <text x="30" y="302" class="s-soft" font-size="11.5">or both may degrade at large N.</text>
+      <text x="30" y="330" class="m s-faint" font-size="11" font-weight="700">NOTE</text>
+      <text x="30" y="348" class="s-soft" font-size="11.5">cuVS’s own hnswlib export does this</text>
+      <text x="30" y="365" class="s-soft" font-size="11.5">when hierarchy = NONE, and picks</text>
+      <text x="30" y="382" class="s-soft" font-size="11.5">node N/2 as the entry point.</text>
+
+      <!-- Option B -->
+      <rect x="318" y="114" width="284" height="290" rx="9" class="s-panel st-c" stroke-width="2"/>
+      <text x="334" y="138" class="m f-c" font-size="12" font-weight="700">B · CPU-BUILD THE UPPER LEVELS</text>
+      <text x="334" y="158" class="s-soft" font-size="11.5">CAGRA fills level 0. Assign random</text>
+      <text x="334" y="175" class="s-soft" font-size="11.5">levels as usual; build levels ≥ 1 with</text>
+      <text x="334" y="192" class="s-soft" font-size="11.5">Qdrant’s existing insertion code.</text>
+      <text x="334" y="220" class="m" fill="var(--ok)" font-size="11" font-weight="700">COST</text>
+      <text x="334" y="238" class="s-soft" font-size="11.5">Only ~N/m points have a level ≥ 1,</text>
+      <text x="334" y="255" class="s-soft" font-size="11.5">so ~6% of insertions at m = 16 —</text>
+      <text x="334" y="272" class="s-soft" font-size="11.5">and each touches a tiny graph.</text>
+      <text x="334" y="300" class="m" fill="var(--warn)" font-size="11" font-weight="700">RISK</text>
+      <text x="334" y="318" class="s-soft" font-size="11.5">No existing API does “upper levels</text>
+      <text x="334" y="335" class="s-soft" font-size="11.5">only” — link_new_point always walks</text>
+      <text x="334" y="352" class="s-soft" font-size="11.5">down to level 0. Needs new code in</text>
+      <text x="334" y="369" class="s-soft" font-size="11.5">GraphLayersBuilder, not just around it.</text>
+      <text x="334" y="393" class="m f-c" font-size="11" font-weight="700">← most likely answer</text>
+
+      <!-- Option C -->
+      <rect x="614" y="114" width="292" height="290" rx="9" class="s-panel st-rule" stroke-width="1.4"/>
+      <text x="630" y="138" class="m s-ink" font-size="12" font-weight="700">C · LET cuVS BUILD THE HIERARCHY</text>
+      <text x="630" y="158" class="s-soft" font-size="11.5">hnsw::from_cagra with hierarchy =</text>
+      <text x="630" y="175" class="s-soft" font-size="11.5">GPU or CPU already does exactly this.</text>
+      <text x="630" y="204" class="m" fill="var(--warn)" font-size="11" font-weight="700">COST</text>
+      <text x="630" y="222" class="s-soft" font-size="11.5">Output is an hnswlib file. You would</text>
+      <text x="630" y="239" class="s-soft" font-size="11.5">parse it back out, level by level, then</text>
+      <text x="630" y="256" class="s-soft" font-size="11.5">re-serialize into Qdrant’s format.</text>
+      <text x="630" y="284" class="m" fill="var(--stop)" font-size="11" font-weight="700">RISK</text>
+      <text x="630" y="302" class="s-soft" font-size="11.5">Upper levels there are plain kNN graphs</text>
+      <text x="630" y="319" class="s-soft" font-size="11.5">(all_neighbors_graph), not heuristically</text>
+      <text x="630" y="336" class="s-soft" font-size="11.5">pruned HNSW levels. Different structure,</text>
+      <text x="630" y="353" class="s-soft" font-size="11.5">plus a dependency on a file format that</text>
+      <text x="630" y="370" class="s-soft" font-size="11.5">is not part of anyone’s stable API.</text>
+
+      <text x="14" y="432" class="s-ink" font-size="12" font-weight="600">Recommended: measure A, ship B, read C for reference.</text>
+      <text x="14" y="452" class="s-soft" font-size="12">A answers “is this viable at all?” in days. B is the version that goes to users. C is a working implementation of B’s hard part, worth reading even if it is not adopted.</text>
+    </svg>
+  </div>
+  <figcaption>
+    cuVS’s hierarchy builder (<code>cpp/src/neighbors/detail/hnsw.hpp</code>) assigns levels with
+    hnswlib’s <code>getRandomLevel</code>, groups the points that reached each level, and builds a
+    kNN graph per level. Whether plain kNN upper levels navigate as well as heuristically-pruned
+    ones is itself an open question — but the fact that NVIDIA shipped this design is evidence that
+    the flat-only option (A) was not considered good enough.
+  </figcaption>
+</figure>
+
+<h3>A note on entry points</h3>
+
+<p>
+  Qdrant’s search already accepts <code>custom_entry_points</code> — but it does not do multi-seed
+  search with them. <code>get_entry_point</code> takes the highest-level candidate
+  (<code>max_by_key(level)</code>) and starts from that <em>one</em> node. Today the mechanism exists
+  for discovery search, where stage 1 produces candidates for stage 2. So it is a useful hook, not a
+  free implementation of CAGRA’s random-seed strategy. Making Qdrant genuinely multi-seed would be
+  a change to the search path, not to the converter — worth noting as a possible follow-up if
+  option A turns out to be nearly good enough.
+</p>
+
+<h2><span class="num">§ 3.5</span>Degree bookkeeping</h2>
+
+<p>
+  <code>graph.bin</code> stores <code>m</code>, <code>m0</code> and <code>ef_construct</code>, and
+  the serializer uses <code>hnsw_m</code> to decide how many links per node get the sorted
+  delta-encoded treatment. A CAGRA-sourced graph has to declare values for these, and there is a
+  choice with consequences:
+</p>
+
+<ul>
+  <li><strong>Set <code>m0 = graph_degree</code></strong> so the compression’s sorted prefix matches
+    the actual list length. Cleanest for the format, but it means the <code>m0</code> reported in
+    the index no longer equals <code>2·m</code> from the user’s config.</li>
+  <li><strong>Keep the user’s <code>m0</code></strong> and accept that lists are shorter (or longer)
+    than the declared bound. The format tolerates this — <code>pack_links</code> takes
+    <code>sorted_count = min(len, m0)</code> — but the ACORN hop limits and several build-time
+    heuristics read <code>get_m(level)</code>, so a lie here propagates.</li>
+</ul>
+
+<p>
+  This is a small decision that touches search behaviour, and it is best made once, early, and
+  written down.
+</p>
+
+<h2><span class="num">§ 3.6</span>What actually has to be built</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1</td><td>Pull the graph out of cuVS via <code>cuvsCagraIndexGetGraph</code> + device→host copy</td><td><span class="pill ok">S</span></td>
+      <td>Not yet wrapped in the Rust <code>cuvs</code> crate, but <code>cuvs-sys</code> allow-lists every <code>cuvs*</code> symbol, so raw FFI works today. A small safe wrapper is worth writing (and worth upstreaming).</td></tr>
+    <tr><td class="mono">2</td><td>Row sanitizer + id remap into Qdrant offsets</td><td><span class="pill warn">M</span></td>
+      <td>See §3.3. Property-test against random deletion patterns and adversarial rows.</td></tr>
+    <tr><td class="mono">3</td><td>Level assignment and upper-level construction (option B)</td><td><span class="pill hard">L</span></td>
+      <td>The core of the task. Needs a new “insert at levels ≥ 1 only” path in <code>GraphLayersBuilder</code>.</td></tr>
+    <tr><td class="mono">4</td><td>Entry point selection and <code>graph.bin</code> assembly</td><td><span class="pill ok">S</span></td>
+      <td>The Vulkan builder shows the pattern: <code>get_entry_points().new_point(id, top_level, |_| true)</code>.</td></tr>
+    <tr><td class="mono">5</td><td>Feed <code>serialize_graph_links</code> and verify the index reopens</td><td><span class="pill ok">S</span></td>
+      <td>Reuse the existing round-trip tests in <code>graph_links/tests.rs</code> as a template.</td></tr>
+    <tr><td class="mono">6</td><td>Recall parity test against a CPU-built index on the same segment</td><td><span class="pill warn">M</span></td>
+      <td>Shared with Task 2’s harness. This is what decides between options A and B.</td></tr>
+    <tr><td class="mono">7</td><td>Decide and document the <code>m</code> / <code>m0</code> bookkeeping</td><td><span class="pill ok">S</span></td>
+      <td>Cheap now, expensive to change after indexes exist on disk in users’ clusters.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 3.7</span>Open questions for this task</h2>
+
+<ul class="checklist">
+  <li>Does a flat CAGRA graph searched by Qdrant’s single-entry greedy descent hold recall at 1M and 10M points, or does it fall apart as N grows? <strong>This is the question the P0 spike exists to answer.</strong></li>
+  <li>If upper levels are built on CPU, do they need Qdrant’s heuristic pruning, or is a plain kNN graph enough (as cuVS assumes)?</li>
+  <li>Does <code>guarantee_connectivity</code> (CAGRA’s MST pass) need to be on by default? It costs build time and is exactly the property Qdrant’s search depends on.</li>
+  <li>What happens to <code>OldIndexCandidate</code> — the optimizer’s ability to reuse and heal a previous segment’s graph — when the previous graph came from CAGRA and the new one is being built on CPU, or vice versa?</li>
+  <li>Does the <code>CompressedWithVectors</code> format (vectors inlined next to links) still make sense for a CAGRA-sourced graph, or is it out of scope for v1? Its degree assumptions are baked into the layout.</li>
+</ul>
+
+<h2><span class="num">§ 3.8</span>Verdict</h2>
+
+<div class="panel">
+  <div class="meterrow">
+    <span class="lbl">conceptual</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">You need to understand why HNSW has levels at all, not just what the file contains.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">volume</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">Moderate, and only because the serializer already exists. Without it, add a level.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">unknowns</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">Hierarchy synthesis has three plausible answers and no way to choose without measuring.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">blast radius</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">Option B needs a new code path inside <code>GraphLayersBuilder</code> — a file the CPU builder also depends on.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">ops burden</span>
+    <span class="meter lvl2"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></span>
+    <span class="why">Host memory for the graph copy (N × degree × 4 bytes) and nothing else.</span>
+  </div>
+</div>
+
+<p>
+  <span class="scorebadge lvl-hard"><b>16</b>/25</span>
+  &nbsp;<strong>The pivotal task.</strong> Everything about whether cuVS-built indexes are actually
+  good enough for Qdrant users gets decided here, and the failure mode is silent: an index that
+  loads, searches, and quietly returns worse results. The mitigation is to do the cheapest version
+  (option A, offline, outside Qdrant) before committing to any of the rest of the project.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>qdrant/lib/segment/src/index/hnsw_index/graph_links/mod.rs</code> (layout doc),
+    <code>serializer.rs:23</code>, <code>header.rs</code> ·
+    <code>graph_layers_builder.rs:213 (into_graph_layers), :346 (merge_from_other), :477 (add_new_point)</code> ·
+    <code>graph_layers.rs:59–61, :500–560</code> ·
+    <code>hnsw/read_view/search.rs:314</code> ·
+    <code>common/src/bitpacking_links.rs:23</code> ·
+    <code>index/hnsw_index/gpu/mod.rs:58</code> ·
+    <code>cuvs/c/include/cuvs/neighbors/cagra.h:592–610</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/hnsw.hpp:518–706</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/graph_core.cuh:1550</code>
+  </p>
+  <p><a href="../02-parameter-conversion/index.html">← Task 2 · Parameters</a> · <a href="../04-payload-links/index.html">Task 4 · Payload links →</a></p>
+</footer>
+
+</div>

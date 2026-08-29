@@ -1,0 +1,444 @@
+<title>Task 2 · Translating HNSW Parameters to CAGRA</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 2 of 5</p>
+    <h1>Task 2 — Translating Qdrant’s index parameters into cuVS’s</h1>
+    <p class="standfirst">
+      This is the smallest piece of code in the project and one of the two riskiest items in it.
+      NVIDIA has already written the function; it is four lines long, ships in cuVS today, and its
+      own documentation says the results will not match. The work here is not writing a mapping —
+      it is proving one.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html" aria-current="page">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+</ul>
+
+<p>
+  <span class="scorebadge lvl-warn"><b>13</b>/25 · moderate, oddly shaped</span>
+  &nbsp;
+  <span class="pill ok">~40 lines of code</span>
+  <span class="pill stop">highest measurement burden</span>
+</p>
+
+<h2><span class="num">§ 2.1</span>The requirement, stated as an acceptance test</h2>
+
+<p>
+  The task says: translate Qdrant’s index parameters into cuVS parameters “which would result in a
+  vector index with similar performance characteristics (size, recall)”. Turning that into something
+  falsifiable is most of the job:
+</p>
+
+<div class="panel">
+  <p><strong>Given</strong> a collection configured with <code>m</code> and <code>ef_construct</code>,
+  <strong>when</strong> its segments are indexed by cuVS instead of Qdrant’s CPU builder,
+  <strong>then</strong> for every search-time <code>ef</code> the user might pick, the resulting
+  recall and latency should land within some agreed tolerance of the CPU-built index — and the
+  index file should not be dramatically larger.</p>
+</div>
+
+<p>
+  Note what that is <em>not</em>: it is not “produce the same graph”, and it cannot be “produce the
+  same recall at the same <code>ef</code>”. The two graphs are structurally different, so a single
+  operating point is meaningless. The comparison has to be made <strong>curve against
+  curve</strong>.
+</p>
+
+<h2><span class="num">§ 2.2</span>The two vocabularies</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 380" role="img" aria-label="Diagram mapping Qdrant HNSW parameters onto cuVS CAGRA parameters">
+      <defs>
+        <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--bridge)"/>
+        </marker>
+      </defs>
+
+      <text x="14" y="24" class="m f-q" font-size="12" font-weight="700">QDRANT — user-facing, stable, documented</text>
+      <text x="600" y="24" class="m f-c" font-size="12" font-weight="700">cuVS — build-time, internal</text>
+
+      <g font-size="12.5">
+        <rect x="14" y="38" width="230" height="52" rx="7" class="s-panel st-q" stroke-width="1.4"/>
+        <text x="30" y="60" class="s-ink m" font-weight="700">m</text>
+        <text x="30" y="79" class="s-soft" font-size="11.5">edges per node above level 0</text>
+
+        <rect x="14" y="100" width="230" height="52" rx="7" class="s-panel st-q" stroke-width="1.4"/>
+        <text x="30" y="122" class="s-ink m" font-weight="700">m0 = 2·m</text>
+        <text x="30" y="141" class="s-soft" font-size="11.5">edges per node at level 0</text>
+
+        <rect x="14" y="162" width="230" height="52" rx="7" class="s-panel st-q" stroke-width="1.4"/>
+        <text x="30" y="184" class="s-ink m" font-weight="700">ef_construct</text>
+        <text x="30" y="203" class="s-soft" font-size="11.5">candidate list while inserting</text>
+
+        <rect x="14" y="224" width="230" height="52" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+        <text x="30" y="246" class="s-ink m" font-weight="700">payload_m</text>
+        <text x="30" y="265" class="s-soft" font-size="11.5">degree for payload subgraphs → Task 4</text>
+
+        <rect x="14" y="286" width="230" height="52" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+        <text x="30" y="308" class="s-ink m" font-weight="700">Distance</text>
+        <text x="30" y="327" class="s-soft" font-size="11.5">Cosine · Dot · Euclid · Manhattan</text>
+      </g>
+
+      <g font-size="12.5">
+        <rect x="600" y="38" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
+        <text x="616" y="60" class="s-ink m" font-weight="700">graph_degree</text>
+        <text x="616" y="79" class="s-soft" font-size="11.5">fixed out-degree of the final graph</text>
+
+        <rect x="600" y="100" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
+        <text x="616" y="122" class="s-ink m" font-weight="700">intermediate_graph_degree</text>
+        <text x="616" y="141" class="s-soft" font-size="11.5">degree of the kNN graph before pruning</text>
+
+        <rect x="600" y="162" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
+        <text x="616" y="184" class="s-ink m" font-weight="700">graph_build_params</text>
+        <text x="616" y="203" class="s-soft" font-size="11.5">IVF-PQ | NN-descent | ACE | iterative</text>
+
+        <rect x="600" y="224" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
+        <text x="616" y="246" class="s-ink m" font-weight="700">build_quality</text>
+        <text x="616" y="265" class="s-soft" font-size="11.5">iterations / n_probes knob, “below 20 practical”</text>
+
+        <rect x="600" y="286" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
+        <text x="616" y="308" class="s-ink m" font-weight="700">metric + guarantee_connectivity</text>
+        <text x="616" y="327" class="s-soft" font-size="11.5">L2 · IP · Cosine · Hamming; optional MST pass</text>
+      </g>
+
+      <!-- mapping arrows -->
+      <g class="st-b" stroke-width="1.8" fill="none" marker-end="url(#a2)">
+        <path d="M 246 64  C 380 64, 440 64, 596 64"/>
+        <path d="M 246 126 C 380 126, 420 90, 596 74"/>
+        <path d="M 246 188 C 380 188, 420 130, 596 126"/>
+        <path d="M 246 188 C 400 210, 460 250, 596 250"/>
+        <path d="M 246 312 C 400 312, 460 312, 596 312"/>
+      </g>
+
+      <g class="m" font-size="11">
+        <rect x="286" y="42" width="270" height="42" rx="6" class="s-panel st-b" stroke-width="1.2"/>
+        <text x="298" y="59" class="f-b" font-weight="700">SIMILAR_SEARCH_PERFORMANCE</text>
+        <text x="298" y="76" class="s-soft">gd = 2 + 2M/3 · igd = M + M·efc/256</text>
+
+        <rect x="286" y="120" width="270" height="42" rx="6" class="s-panel st-rule" stroke-width="1.2"/>
+        <text x="298" y="137" class="s-ink" font-weight="700">SAME_GRAPH_FOOTPRINT</text>
+        <text x="298" y="154" class="s-soft">gd = 2M · igd = 3M</text>
+
+        <rect x="286" y="230" width="270" height="42" rx="6" class="s-panel st-rule" stroke-width="1.2"/>
+        <text x="298" y="247" class="s-ink" font-weight="700">build_quality = efc / 16</text>
+        <text x="298" y="264" class="s-soft">then NN-descent (&lt;1M rows) or IVF-PQ</text>
+      </g>
+
+      <text x="14" y="368" class="s-faint" font-size="11">
+        Source: cuvs/cpp/src/neighbors/cagra.cpp:47–68 (from_hnsw_params) and :13–30 (graph_build_heuristic). M here is Qdrant’s m.
+      </text>
+    </svg>
+  </div>
+  <figcaption>
+    The whole mapping already exists in cuVS as
+    <code>cagra::index_params::from_hnsw_params(shape, M, ef_construction, heuristic, metric)</code>,
+    exposed in the C API as <code>cuvsCagraIndexParamsFromHnswParams</code>. Task&nbsp;2 does not
+    start from nothing — it starts from someone else’s heuristic that has never been validated
+    against Qdrant’s graph or Qdrant’s search implementation.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 2.3</span>What those formulas actually produce</h2>
+
+<p>
+  Worth staring at, because the numbers are surprising. cuVS’s “similar search performance”
+  heuristic produces a graph with <em>substantially fewer</em> edges per node than HNSW’s nominal
+  level-0 degree — because a fixed-degree pruned graph does more with each edge than a
+  variable-degree one where many nodes never fill their quota.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr>
+      <th rowspan="2">Qdrant <code>m</code></th><th rowspan="2"><code>m0</code></th>
+      <th colspan="2">SIMILAR_SEARCH_PERFORMANCE</th>
+      <th colspan="2">SAME_GRAPH_FOOTPRINT</th>
+      <th rowspan="2"><code>build_quality</code><br>at efc=200</th>
+    </tr>
+    <tr>
+      <th class="mono">graph_degree</th><th class="mono">intermediate (efc 200)</th>
+      <th class="mono">graph_degree</th><th class="mono">intermediate</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td class="num">8</td><td class="num">16</td><td class="num">7</td><td class="num">14</td><td class="num">16</td><td class="num">24</td><td class="num">12</td></tr>
+    <tr><td class="num">16</td><td class="num">32</td><td class="num">12</td><td class="num">28</td><td class="num">32</td><td class="num">48</td><td class="num">12</td></tr>
+    <tr><td class="num">32</td><td class="num">64</td><td class="num">23</td><td class="num">57</td><td class="num">64</td><td class="num">96</td><td class="num">12</td></tr>
+    <tr><td class="num">64</td><td class="num">128</td><td class="num">44</td><td class="num">114</td><td class="num">128</td><td class="num">192</td><td class="num">12</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note warn">
+  <span class="tag">Three gotchas hiding in that table</span>
+  <p><strong>1 · Integer truncation.</strong> <code>2 + M*2/3</code> is integer arithmetic in C++.
+  <code>m = 16</code> gives 12, not 12.67. Small <code>m</code> values land on very small degrees.</p>
+  <p><strong>2 · <code>build_quality = ef_construction / 16</code>.</strong> Qdrant’s default
+  <code>ef_construct</code> is in the low hundreds, giving quality ≈ 6–12, comfortably inside cuVS’s
+  “below 20 is practical” guidance. But a user who sets <code>ef_construct = 512</code> — perfectly
+  legal in Qdrant — gets quality 32, off the end of the range NVIDIA describes as useful. Someone
+  has to decide whether to clamp, and clamping means Qdrant silently stops honouring a user knob.</p>
+  <p><strong>3 · Degrees get rewritten under you.</strong> NN-descent rounds degrees up to a multiple
+  of 32 internally (<code>align32::roundUp</code>), and
+  <code>check_graph_degree()</code> silently clamps both degrees when the dataset is smaller than the
+  requested degree. Whatever you pass in is not necessarily what gets built — which matters a lot for
+  Task&nbsp;4’s small payload blocks.</p>
+</div>
+
+<h2><span class="num">§ 2.4</span>Why “similar performance” is a curve, not a number</h2>
+
+<p>
+  cuVS’s own header is unusually candid about this. On <code>SAME_GRAPH_FOOTPRINT</code> it warns
+  that the two indexes “will NOT produce the same recalls and QPS for the same parameter
+  <code>ef</code>… However, the Recall-QPS curves should be similar (i.e. the points are just
+  shifted along the curve).” On <code>SIMILAR_SEARCH_PERFORMANCE</code> it notes the CAGRA graph
+  “tends to have a longer tail on the low recall side”.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 880 340" role="img" aria-label="Illustrative recall versus QPS curves for an HNSW graph and a CAGRA-derived graph">
+      <!-- axes -->
+      <g class="st-rule" stroke-width="1.2">
+        <line x1="80" y1="290" x2="820" y2="290"/>
+        <line x1="80" y1="30"  x2="80"  y2="290"/>
+      </g>
+      <text x="450" y="322" text-anchor="middle" class="s-soft m" font-size="12">recall →</text>
+      <text x="30" y="160" text-anchor="middle" class="s-soft m" font-size="12" transform="rotate(-90 30 160)">QPS →</text>
+      <g class="s-faint m" font-size="10.5">
+        <text x="80"  y="308" text-anchor="middle">0.80</text>
+        <text x="265" y="308" text-anchor="middle">0.90</text>
+        <text x="450" y="308" text-anchor="middle">0.95</text>
+        <text x="635" y="308" text-anchor="middle">0.98</text>
+        <text x="805" y="308" text-anchor="middle">0.995</text>
+      </g>
+
+      <!-- HNSW curve -->
+      <path d="M 95 62 C 250 78, 400 120, 540 175 C 640 218, 730 262, 800 285"
+            fill="none" stroke="var(--qdrant)" stroke-width="2.6"/>
+      <!-- CAGRA curve, shifted -->
+      <path d="M 95 44 C 260 56, 420 104, 560 168 C 660 216, 740 268, 800 288"
+            fill="none" stroke="var(--cuvs)" stroke-width="2.6" stroke-dasharray="7 4"/>
+
+      <!-- operating points at the same ef -->
+      <circle cx="400" cy="120" r="6" fill="var(--qdrant)"/>
+      <circle cx="470" cy="128" r="6" fill="var(--cuvs)"/>
+      <line x1="400" y1="120" x2="470" y2="128" class="st-b" stroke-width="1.4" stroke-dasharray="3 3"/>
+      <text x="418" y="106" class="f-b m" font-size="11" font-weight="700">same ef, different point</text>
+
+      <g class="m" font-size="12">
+        <line x1="600" y1="60" x2="640" y2="60" stroke="var(--qdrant)" stroke-width="2.6"/>
+        <text x="650" y="64" class="s-ink">Qdrant CPU HNSW</text>
+        <line x1="600" y1="84" x2="640" y2="84" stroke="var(--cuvs)" stroke-width="2.6" stroke-dasharray="7 4"/>
+        <text x="650" y="88" class="s-ink">CAGRA-derived graph</text>
+      </g>
+
+      <text x="95" y="332" class="s-faint" font-size="11">Illustrative shape only — no measured data. The point is the failure mode, not the values.</text>
+    </svg>
+  </div>
+  <figcaption>
+    If the two curves overlap, the mapping is good even though no individual <code>ef</code> matches.
+    If one curve sits <em>below</em> the other across the useful recall band, the mapping (or the
+    graph) is worse and no parameter tweak at search time will rescue it. This distinction is the
+    entire acceptance criterion, and it is why a single A/B number is not enough to sign off on
+    Task&nbsp;2.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 2.5</span>The size question, which is easier and often forgotten</h2>
+
+<p>
+  “Similar size” is the tractable half of the requirement, because it is arithmetic rather than
+  measurement — with one twist.
+</p>
+
+<ul>
+  <li><strong>CAGRA</strong> is exactly <code>N × graph_degree × 4</code> bytes of adjacency. Every
+    node, every slot, always.</li>
+  <li><strong>Qdrant</strong> is variable: heuristic pruning means many nodes carry fewer than
+    <code>m0</code> links, and the build code literally measures this
+    (<code>get_average_connectivity_on_level(0)</code>) to size its percolation heuristics. On top,
+    the on-disk format delta-encodes and bit-packs the links, so the file is smaller than the
+    logical link count implies.</li>
+</ul>
+
+<p>
+  The twist: the bit-packed format is <em>more</em> effective on sorted, clustered neighbour lists.
+  A CAGRA graph’s neighbour ids are not distributed like an HNSW graph’s, so the compression ratio
+  on the same nominal degree may differ. Size comparisons must be made on the actual serialized
+  file, not on <code>N × degree × 4</code>.
+</p>
+
+<h2><span class="num">§ 2.6</span>Why this costs weeks despite being 40 lines</h2>
+
+<p>
+  A mapping is only as good as the region of parameter space it was checked over, and the space that
+  matters here is uncomfortably large.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 880 300" role="img" aria-label="Diagram of the validation matrix dimensions and their product">
+      <g font-size="12.5">
+        <g transform="translate(14,26)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">dimensions</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">128 · 384 · 768 · 1536</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 4</text>
+        </g>
+        <g transform="translate(178,26)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">dataset size</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">100k · 1M · 10M</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 3</text>
+        </g>
+        <g transform="translate(342,26)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">metric</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">cosine/dot · euclid</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 2</text>
+        </g>
+        <g transform="translate(506,26)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">m</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">16 · 32 · 64</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 3</text>
+        </g>
+        <g transform="translate(670,26)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">ef_construct</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">100 · 200 · 512</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 3</text>
+        </g>
+        <g transform="translate(14,110)">
+          <rect x="0" y="0" width="314" height="66" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+          <text x="14" y="24" class="s-ink m" font-weight="700">data character</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">real embeddings · clustered/multi-tenant · adversarial</text>
+          <text x="14" y="59" class="f-b m" font-size="11.5">× 3</text>
+        </g>
+        <g transform="translate(342,110)">
+          <rect x="0" y="0" width="314" height="66" rx="7" class="s-panel st-b" stroke-width="1.6"/>
+          <text x="14" y="24" class="f-b m" font-weight="700">= 648 index builds</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">each needing a recall/QPS sweep over ~8 search-ef</text>
+          <text x="14" y="59" class="s-soft" font-size="11.5">values, and a CPU baseline built alongside it</text>
+        </g>
+        <g transform="translate(670,110)">
+          <rect x="0" y="0" width="150" height="66" rx="7" class="s-panel" stroke="var(--hard)" stroke-width="1.6"/>
+          <text x="14" y="24" class="m" fill="var(--hard)" font-weight="700">≈ 10k</text>
+          <text x="14" y="44" class="s-soft" font-size="11.5">measured operating</text>
+          <text x="14" y="59" class="s-soft" font-size="11.5">points to compare</text>
+        </g>
+      </g>
+
+      <text x="14" y="208" class="s-ink" font-size="12.5" font-weight="600">This is not a reason to panic — it is a reason to build the harness first.</text>
+      <text x="14" y="230" class="s-soft" font-size="12">The matrix is embarrassingly parallel and every cell is unattended. What it is <tspan font-style="italic">not</tspan> is something</text>
+      <text x="14" y="250" class="s-soft" font-size="12">an engineer can eyeball at the end of the sprint that implements the mapping.</text>
+      <text x="14" y="280" class="s-faint" font-size="11">Cell counts are a suggested minimum, not a prescription; the multiplication is the message.</text>
+    </svg>
+  </div>
+  <figcaption>
+    Qdrant’s own <code>cuvs_bench</code> counterpart already exists on the cuVS side, and Qdrant has
+    benchmark tooling of its own. The realistic plan is to reuse both rather than build a third —
+    but somebody still has to wire a Qdrant-built-by-cuVS index into a recall harness, and that
+    wiring depends on Tasks 1 and 3 landing first.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 2.7</span>What actually has to be built</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1</td><td>A <code>HnswConfig → cagra::index_params</code> function</td><td><span class="pill ok">S</span></td>
+      <td>Either call <code>cuvsCagraIndexParamsFromHnswParams</code> or reimplement it in Rust so the formula is visible and versioned in Qdrant’s tree. <strong>Prefer reimplementing</strong> — otherwise a cuVS upgrade silently changes every index Qdrant builds.</td></tr>
+    <tr><td class="mono">2</td><td>Metric mapping + rejection of unsupported combinations</td><td><span class="pill ok">S</span></td>
+      <td>Shared with Task 1. Manhattan has no CAGRA equivalent.</td></tr>
+    <tr><td class="mono">3</td><td>Clamping policy for out-of-range derived values</td><td><span class="pill ok">S</span></td>
+      <td>And a decision about whether clamping is silent, logged, or surfaced in telemetry.</td></tr>
+    <tr><td class="mono">4</td><td>Recall/QPS harness comparing CPU-built and cuVS-built segments</td><td><span class="pill hard">L</span></td>
+      <td>The actual deliverable of this task. Needs Tasks 1 and 3 working end to end.</td></tr>
+    <tr><td class="mono">5</td><td>The benchmark campaign and its written conclusions</td><td><span class="pill hard">XL</span></td>
+      <td>Machine time is cheap; the analysis is not. Budget a person, not a Friday.</td></tr>
+    <tr><td class="mono">6</td><td>A documented, versioned mapping table users can read</td><td><span class="pill ok">S</span></td>
+      <td>If <code>m = 16</code> now means <code>graph_degree = 12</code>, that has to be discoverable when someone files “recall changed after enabling GPU indexing”.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 2.8</span>Open questions for this task</h2>
+
+<ul class="checklist">
+  <li>Which heuristic is the default — <code>SIMILAR_SEARCH_PERFORMANCE</code> (smaller index, matched search behaviour) or <code>SAME_GRAPH_FOOTPRINT</code> (matched file size)? They optimise for different promises Qdrant makes to users.</li>
+  <li>Is one global formula enough, or does the mapping need to depend on dimensionality and dataset size? (cuVS’s own <code>graph_build_heuristic</code> already branches on <code>n_rows &lt; 1e6</code>, so the honest prior is “no”.)</li>
+  <li>Does a cuVS-built index have to be interchangeable with a CPU-built one — can a segment built one way be merged with a segment built the other way, and does the optimizer’s index-reuse path (<code>OldIndexCandidate</code>) still make sense across them?</li>
+  <li>Do we pin the mapping in Qdrant’s tree, or delegate to cuVS and accept that a library upgrade re-tunes every user’s index?</li>
+  <li>What tolerance counts as “similar”? Until that number exists, the task has no completion condition.</li>
+</ul>
+
+<h2><span class="num">§ 2.9</span>Verdict</h2>
+
+<div class="panel">
+  <div class="meterrow">
+    <span class="lbl">conceptual</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">You need a working understanding of what M and ef actually do to graph quality — in two different graph algorithms.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">volume</span>
+    <span class="meter lvl1"><i class="on"></i><i></i><i></i><i></i><i></i></span>
+    <span class="why">The mapping itself is one small function with a table of constants.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">unknowns</span>
+    <span class="meter lvl5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+    <span class="why">Nothing here is decidable by reading code. cuVS’s own heuristic is documented as approximate and untested against Qdrant.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">blast radius</span>
+    <span class="meter lvl2"><i class="on"></i><i class="on"></i><i></i><i></i><i></i></span>
+    <span class="why">Small in code, real in semantics: it changes what a user’s <code>m</code> means.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">ops burden</span>
+    <span class="meter lvl1"><i class="on"></i><i></i><i></i><i></i><i></i></span>
+    <span class="why">None at runtime, beyond wanting the chosen mapping visible in telemetry.</span>
+  </div>
+</div>
+
+<p>
+  <span class="scorebadge lvl-warn"><b>13</b>/25</span>
+  &nbsp;<strong>Same total as Task&nbsp;1, completely different shape.</strong> Task&nbsp;1 is work you
+  can schedule; Task&nbsp;2 is a question you can only answer by running experiments. The trap is
+  that it <em>looks</em> finished as soon as the function compiles. Treat the mapping function as
+  the setup and the benchmark campaign as the task.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>cuvs/cpp/src/neighbors/cagra.cpp:13–68</code> ·
+    <code>cuvs/cpp/include/cuvs/neighbors/cagra.hpp:129–305</code> ·
+    <code>cuvs/c/include/cuvs/neighbors/cagra.h:305–347</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/cagra_build.cuh:150–166</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/nn_descent.cuh:1357</code> ·
+    <code>qdrant/lib/segment/src/types.rs:814</code> ·
+    <code>qdrant/lib/segment/src/index/hnsw_index/mod.rs:20</code> ·
+    <code>qdrant/lib/segment/src/index/hnsw_index/hnsw/build.rs:363</code>
+  </p>
+  <p><a href="../01-vector-conversion/index.html">← Task 1 · Vectors in</a> · <a href="../03-graph-conversion/index.html">Task 3 · Graph out →</a></p>
+</footer>
+
+</div>

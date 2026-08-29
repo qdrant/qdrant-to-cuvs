@@ -1,0 +1,347 @@
+<title>Task 5 · Wiring cuVS into Qdrant</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 5 of 5</p>
+    <h1>Task 5 — Making it actually run inside Qdrant</h1>
+    <p class="standfirst">
+      Nothing in this task is clever. It is the widest one anyway: two very different execution
+      contexts to hook, a CUDA dependency that changes how Qdrant is packaged, a cancellation model
+      that CAGRA does not honour, and a rule that every failure path has to end in “build it on the
+      CPU instead”. The score here is high for boring reasons, which is the most predictable kind of
+      expensive.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html" aria-current="page">5 · Integration</a></li>
+</ul>
+
+<p>
+  <span class="scorebadge lvl-hard"><b>20</b>/25 · wide, not deep</span>
+  &nbsp;
+  <span class="pill ok">strong precedent exists</span>
+  <span class="pill stop">largest blast radius</span>
+  <span class="pill stop">new packaging lineage</span>
+</p>
+
+<h2><span class="num">§ 5.1</span>The hook point is not in dispute</h2>
+
+<p>
+  Both execution paths converge on the same function. <code>SegmentBuilder::build</code> prepares
+  vectors, quantization and payload indexes, then loops over named vectors calling
+  <code>build_vector_index(vector_config, open_args, build_args)</code>, which dispatches to
+  <code>HNSWIndex::build</code>. That is the single place an external indexer has to be offered the
+  job.
+</p>
+
+<p>
+  There is even a slot already shaped for it: <code>VectorIndexBuildArgs</code> already carries
+  <code>gpu_device: Option&lt;&amp;LockedGpuDevice&gt;</code>, a <code>ResourcePermit</code>, a
+  <code>stopped: &amp;AtomicBool</code>, a <code>ProgressTracker</code>, and a
+  <code>FeatureFlags</code>. The Vulkan path plugged into exactly this. Reading how it did so is the
+  best available specification for Task&nbsp;5.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 920 350" role="img" aria-label="Diagram of the two Qdrant execution contexts converging on the index build hook">
+      <defs>
+        <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-soft)"/>
+        </marker>
+      </defs>
+
+      <!-- edge path -->
+      <rect x="14" y="20" width="290" height="108" rx="9" class="s-panel st-rule" stroke-width="1.4"/>
+      <text x="30" y="44" class="m s-ink" font-size="12" font-weight="700">QDRANT EDGE</text>
+      <text x="30" y="66" class="m s-soft" font-size="11.5">EdgeShard::optimize()</text>
+      <text x="30" y="86" class="s-soft" font-size="11.5">Synchronous, blocking, in-process.</text>
+      <text x="30" y="104" class="s-soft" font-size="11.5">Runs optimizers in a loop until no</text>
+      <text x="30" y="120" class="s-soft" font-size="11.5">plan remains. Serverless indexing.</text>
+
+      <!-- cluster path -->
+      <rect x="14" y="144" width="290" height="108" rx="9" class="s-panel st-rule" stroke-width="1.4"/>
+      <text x="30" y="168" class="m s-ink" font-size="12" font-weight="700">QDRANT CLUSTER</text>
+      <text x="30" y="190" class="m s-soft" font-size="11.5">background optimizer workers</text>
+      <text x="30" y="210" class="s-soft" font-size="11.5">Asynchronous, budgeted by CPU and</text>
+      <text x="30" y="228" class="s-soft" font-size="11.5">IO permits, cancellable, competing</text>
+      <text x="30" y="244" class="s-soft" font-size="11.5">with live query traffic.</text>
+
+      <g class="st-soft" stroke-width="1.5" fill="none" marker-end="url(#a5)">
+        <path d="M 306 74 C 350 74, 360 120, 400 136"/>
+        <path d="M 306 198 C 350 198, 360 152, 400 140"/>
+      </g>
+
+      <rect x="404" y="112" width="242" height="60" rx="8" class="s-panel st-b" stroke-width="2"/>
+      <text x="525" y="136" text-anchor="middle" class="s-ink m" font-size="12" font-weight="700">SegmentBuilder::build</text>
+      <text x="525" y="156" text-anchor="middle" class="s-soft" font-size="11.5">then build_vector_index(…)</text>
+
+      <path d="M 648 142 L 700 142" class="st-soft" stroke-width="1.5" fill="none" marker-end="url(#a5)"/>
+
+      <rect x="704" y="90" width="200" height="104" rx="8" class="s-sunk st-rule" stroke-width="1.2"/>
+      <text x="720" y="114" class="m s-soft" font-size="11" font-weight="700">VectorIndexBuildArgs</text>
+      <text x="720" y="134" class="m s-ink" font-size="11">permit: ResourcePermit</text>
+      <text x="720" y="150" class="m s-ink" font-size="11">gpu_device: Option&lt;…&gt;</text>
+      <text x="720" y="166" class="m s-ink" font-size="11">stopped: &amp;AtomicBool</text>
+      <text x="720" y="182" class="m s-ink" font-size="11">progress, feature_flags</text>
+
+      <text x="404" y="212" class="s-ink" font-size="12" font-weight="600">One hook, two very different callers.</text>
+      <text x="404" y="234" class="s-soft" font-size="11.5">Edge wants a callback: the process already has the data,</text>
+      <text x="404" y="252" class="s-soft" font-size="11.5">just let something else fill in the graph.</text>
+      <text x="404" y="276" class="s-soft" font-size="11.5">Cluster may want a service: the indexer is elsewhere, so</text>
+      <text x="404" y="294" class="s-soft" font-size="11.5">the data has to travel and the result has to come back.</text>
+      <text x="404" y="318" class="s-soft" font-size="11.5">These are different products with the same interior.</text>
+
+      <text x="14" y="290" class="s-faint" font-size="11">lib/edge/src/edge_shard/optimize.rs:28</text>
+      <text x="14" y="308" class="s-faint" font-size="11">lib/segment/src/segment_constructor/segment_builder.rs:547</text>
+      <text x="14" y="326" class="s-faint" font-size="11">…/segment_constructor_base/vector_index.rs:30, :72</text>
+    </svg>
+  </div>
+  <figcaption>
+    The two contexts are the reason this task is wide. An in-process callback for Edge is a small,
+    obvious change. A cluster-side indexing API — data download, index upload — is a new networked
+    surface with its own security, versioning and failure semantics, and it is only worth building
+    if the indexer genuinely has to live in a different process or on a different machine.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 5.2</span>The architectural fork, and what each branch costs</h2>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr><th style="width:12rem"></th><th>In-process — link libcuvs into Qdrant</th><th>Out-of-process — external indexer service</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>Precedent</strong></td>
+      <td>Exactly how the Vulkan path works today: <code>--features=gpu</code>, a device manager, separate images.</td>
+      <td>None in Qdrant. New surface entirely.</td></tr>
+    <tr><td><strong>Data movement</strong></td>
+      <td>None. The vectors are already in this process’s address space.</td>
+      <td>Gigabytes per segment, over the network or a shared volume, plus the graph coming back.</td></tr>
+    <tr><td><strong>“Ownership of fundamental components”</strong></td>
+      <td>Weaker: cuVS becomes a link-time dependency of the database binary.</td>
+      <td>Stronger, and closest to the stated motivation: cuVS stays entirely outside Qdrant, behind an interface Qdrant defines.</td></tr>
+    <tr><td><strong>Failure isolation</strong></td>
+      <td>A CUDA fault, a driver reset or an OOM inside libcuvs can take down the database process.</td>
+      <td>The indexer crashes; Qdrant notices, logs it, and builds on CPU.</td></tr>
+    <tr><td><strong>Packaging</strong></td>
+      <td>Every GPU-enabled Qdrant image carries CUDA + libcuvs.</td>
+      <td>Only the indexer image does. Qdrant’s own image is unchanged.</td></tr>
+    <tr><td><strong>Effort</strong></td>
+      <td><span class="pill warn">medium</span> Mostly build-system work.</td>
+      <td><span class="pill hard">large</span> A protocol, a transport, auth, retries, versioning, and an operational story.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note">
+  <span class="tag">The pragmatic reading</span>
+  These are not exclusive, and the task text hints at exactly that split: a
+  <strong>callback in <code>edge.optimize</code></strong> (in-process, cheap, and enough for
+  serverless indexing) plus an <strong>indexing API in the cluster version</strong> (out-of-process,
+  where isolation actually matters). Building the in-process path first is also the only way to get
+  the numbers that justify the out-of-process one.
+</div>
+
+<h2><span class="num">§ 5.3</span>The packaging problem is real and specific</h2>
+
+<p>
+  It is easy to assume “Qdrant already has GPU support, so a CUDA library is a small addition”. It
+  is not, because the existing GPU support is <strong>not CUDA</strong>.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 330" role="img" aria-label="Comparison of Qdrant's current Vulkan-based GPU image with what a cuVS-based image would require">
+      <text x="14" y="24" class="m s-soft" font-size="12" font-weight="700">TODAY — Dockerfile, GPU=nvidia</text>
+      <rect x="14" y="36" width="420" height="180" rx="9" class="s-panel st-q" stroke-width="1.5"/>
+      <g font-size="12">
+        <text x="30" y="62" class="m s-ink">FROM nvidia/opengl:1.2-glvnd-devel-ubuntu22.04</text>
+        <text x="30" y="86" class="s-soft" font-size="11.5">+ libvulkan1, libvulkan-dev, vulkan-tools</text>
+        <text x="30" y="106" class="s-soft" font-size="11.5">+ lib/gpu/nvidia_icd.json → /etc/vulkan/icd.d/</text>
+        <text x="30" y="132" class="s-soft" font-size="11.5">Shaders are GLSL compute, compiled into the binary.</text>
+        <text x="30" y="152" class="s-soft" font-size="11.5">An AMD variant exists too (rocm/dev-ubuntu).</text>
+        <text x="30" y="180" class="m f-c" font-size="11.5" font-weight="700">No CUDA runtime. No nvcc. No RAPIDS.</text>
+        <text x="30" y="200" class="s-soft" font-size="11.5">The GPU story is vendor-neutral by construction.</text>
+      </g>
+
+      <text x="466" y="24" class="m f-c" font-size="12" font-weight="700">WITH cuVS</text>
+      <rect x="466" y="36" width="420" height="180" rx="9" class="s-panel st-c" stroke-width="1.5"/>
+      <g font-size="12">
+        <text x="482" y="62" class="m s-ink">CUDA runtime + libcuvs + its RAPIDS deps</text>
+        <text x="482" y="86" class="s-soft" font-size="11.5">cuvs-sys locates the library through CMake, a conda</text>
+        <text x="482" y="103" class="s-soft" font-size="11.5">prefix, or a Python wheel — none of which are how</text>
+        <text x="482" y="120" class="s-soft" font-size="11.5">Qdrant builds anything today.</text>
+        <text x="482" y="146" class="s-soft" font-size="11.5">NVIDIA-only, so it cannot replace the existing</text>
+        <text x="482" y="163" class="s-soft" font-size="11.5">image — it is a third lineage beside nvidia and amd.</text>
+        <text x="482" y="190" class="m" fill="var(--hard)" font-size="11.5" font-weight="700">New base image, new CI runners, larger artefacts.</text>
+      </g>
+
+      <rect x="14" y="228" width="872" height="84" rx="9" class="s-sunk st-rule" stroke-width="1.2"/>
+      <text x="30" y="252" class="s-ink" font-size="12" font-weight="600">One piece of good news:</text>
+      <text x="30" y="274" class="s-soft" font-size="11.5">cuVS triggers JIT LTO kernel compilation on <tspan class="m">search</tspan> — cagra::search, ivf_*::search.</text>
+      <text x="30" y="294" class="s-soft" font-size="11.5">This project only ever calls <tspan class="m">build</tspan>, so the first-call JIT stall and the CUDA_CACHE_PATH operational story do not apply.</text>
+    </svg>
+  </div>
+  <figcaption>
+    Qdrant’s current GPU support is deliberately portable — Vulkan works on NVIDIA and AMD from one
+    codebase. cuVS is the opposite bet. That is the point of the project (“specialised for NVIDIA
+    will perform better on NVIDIA”), but it means the cuVS path adds a lineage rather than replacing
+    one, and that multiplies the build matrix rather than shifting it.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 5.4</span>Four runtime behaviours that must not be skipped</h2>
+
+<h3>1 · Cancellation — the one genuine mismatch</h3>
+
+<p>
+  Qdrant optimizers are cancellable. The CPU builder calls <code>check_process_stopped(stopped)</code>
+  on every point insertion, so a collection deletion, a config change or a shutdown aborts an
+  in-flight build within milliseconds. <code>cagra::build</code> is a single call that returns when
+  it is done. There is no cancellation token.
+</p>
+
+<p>
+  The consequences are concrete: a shutdown may block for the length of a CAGRA build; a cancelled
+  optimization keeps burning GPU time; the temp segment directory cannot be cleaned until the call
+  returns. Mitigations exist — chunk the build so <code>stopped</code> can be checked between
+  chunks, or run the build on a thread whose result is discarded — but the choice has to be made
+  deliberately rather than discovered in an incident.
+</p>
+
+<h3>2 · Progress reporting</h3>
+
+<p>
+  <code>ProgressTracker</code> subtasks (<code>migrate</code>, <code>main_graph</code>,
+  <code>additional_links</code>, one per payload field) are what makes long optimizations
+  observable. A CAGRA build is a single opaque call. At minimum the main-graph subtask becomes
+  binary — started, finished — which is a visible regression in operability that someone will file
+  a ticket about.
+</p>
+
+<h3>3 · Device arbitration</h3>
+
+<p>
+  <code>GPU_DEVICES_MANAGER</code> hands out <code>LockedGpuDevice</code> guards so concurrent
+  optimizers do not fight over a card, and <code>lock_device(stopped)</code> is itself cancellable.
+  A cuVS path needs the same arbitration — either by extending that manager to know about CUDA
+  devices as well as Vulkan ones, or by adding a parallel one and accepting that two managers can
+  hand out the same physical GPU to two builders at once.
+</p>
+
+<h3>4 · Fallback on every path</h3>
+
+<p>
+  This is the rule that keeps the feature shippable: <strong>any</strong> failure — no device,
+  insufficient VRAM, unsupported metric, unsupported storage variant, a cuVS error, a sanitization
+  check that trips — must fall back to the CPU builder and log, never fail the optimization. The
+  Vulkan path already reads this way: <code>build_main_graph_on_gpu</code> returns
+  <code>OperationResult&lt;Option&lt;GraphLayersBuilder&gt;&gt;</code>, and <code>None</code> simply
+  means “carry on with the CPU”. Copy that signature exactly.
+</p>
+
+<h2><span class="num">§ 5.5</span>What actually has to be built</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:2.2rem">#</th><th>Work item</th><th style="width:6rem">Size</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">1</td><td>A <code>cuvs</code> feature flag and an isolated crate holding the dependency</td><td><span class="pill warn">M</span></td>
+      <td>Keep <code>lib/segment</code> free of a direct cuVS dependency; put it behind a trait so a non-CUDA build does not even see the crate. Mirrors how <code>lib/gpu</code> is factored today.</td></tr>
+    <tr><td class="mono">2</td><td>Build-system work: locating libcuvs, linking, CI</td><td><span class="pill hard">L</span></td>
+      <td>The single most underestimated item in the project. <code>cuvs-sys</code>’s discovery mechanism does not resemble how Qdrant builds anything.</td></tr>
+    <tr><td class="mono">3</td><td>A third Docker lineage with the CUDA runtime</td><td><span class="pill warn">M</span></td>
+      <td>Plus artefact-size and pull-time consequences.</td></tr>
+    <tr><td class="mono">4</td><td>GPU-equipped CI runners and a smoke test that actually builds an index</td><td><span class="pill warn">M</span></td>
+      <td>Without this, the cuVS path breaks silently on every unrelated refactor.</td></tr>
+    <tr><td class="mono">5</td><td>Device arbitration extended to CUDA devices</td><td><span class="pill warn">M</span></td>
+      <td>Ideally one manager, not two.</td></tr>
+    <tr><td class="mono">6</td><td>Cancellation strategy + progress reporting</td><td><span class="pill warn">M</span></td>
+      <td>See §5.4. Chunked builds are the likeliest answer for both at once.</td></tr>
+    <tr><td class="mono">7</td><td>Fallback-to-CPU on every error path, with telemetry saying which builder ran</td><td><span class="pill ok">S</span></td>
+      <td>Cheap, and it is what makes the feature safe to enable by default later.</td></tr>
+    <tr><td class="mono">8</td><td>Config surface: enable/disable, device selection, size thresholds</td><td><span class="pill ok">S</span></td>
+      <td><code>GpuConfig</code> already exists as a template.</td></tr>
+    <tr><td class="mono">9</td><td><em>Cluster only:</em> the indexing API — download inputs, upload index</td><td><span class="pill hard">XL</span></td>
+      <td>A separate project in its own right: transport, auth, resumability, versioning, and what happens when the indexer dies mid-segment.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 5.6</span>Open questions for this task</h2>
+
+<ul class="checklist">
+  <li>In-process or out-of-process — and is the answer allowed to differ between Edge and cluster? (Probably yes, and that is the cheapest plan.)</li>
+  <li>Does the cuVS path <em>replace</em> the Vulkan path on NVIDIA hardware, or coexist with it? Coexisting means two GPU backends in one binary, two device managers, and a policy for choosing. Replacing means losing Vulkan’s payload-link support (see Task&nbsp;4) on that hardware.</li>
+  <li>How is cancellation handled — chunked builds, or detach and discard?</li>
+  <li>What does telemetry report so that “this index was built by cuVS” is visible in support tickets and benchmarks?</li>
+  <li>Is a CUDA runtime dependency acceptable in the main distribution, or does it stay a separate opt-in artefact indefinitely?</li>
+  <li>For the out-of-process design: what exactly does the indexer download? The temp segment directory is stable during a build, so a file-level contract is plausible — but it pins Qdrant’s internal storage layout as a de-facto external API, which is a durable cost.</li>
+</ul>
+
+<h2><span class="num">§ 5.7</span>Verdict</h2>
+
+<div class="panel">
+  <div class="meterrow">
+    <span class="lbl">conceptual</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">No new algorithms. You do need to understand Qdrant’s optimizer lifecycle end to end.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">volume</span>
+    <span class="meter lvl4"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span>
+    <span class="why">Nine work items, one of which (the cluster API) is a project on its own.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">unknowns</span>
+    <span class="meter lvl3"><i class="on"></i><i class="on"></i><i class="on"></i><i></i><i></i></span>
+    <span class="why">Mostly known. The genuine unknown is how cleanly a CUDA dependency fits Qdrant’s build and release process.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">blast radius</span>
+    <span class="meter lvl5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+    <span class="why">Optimizers, config, telemetry, Docker, CI, and possibly the cluster protocol.</span>
+  </div>
+  <div class="meterrow">
+    <span class="lbl">ops burden</span>
+    <span class="meter lvl5"><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i><i class="on"></i></span>
+    <span class="why">A new image lineage, GPU CI, driver-version support, and VRAM failure modes inside a live database.</span>
+  </div>
+</div>
+
+<p>
+  <span class="scorebadge lvl-hard"><b>20</b>/25</span>
+  &nbsp;<strong>Expensive and entirely predictable.</strong> Unlike Tasks 2 and 4, nothing here needs
+  to be discovered — it needs to be done. The two things that most often go wrong on tasks like this
+  are underestimating the build system (item 2) and treating fallback as a later refinement rather
+  than the first thing written. Both are avoidable by deciding them on day one.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>qdrant/lib/edge/src/edge_shard/optimize.rs:28</code> ·
+    <code>lib/segment/src/segment_constructor/segment_builder.rs:547, :688</code> ·
+    <code>lib/segment/src/segment_constructor/segment_constructor_base/vector_index.rs:30, :72</code> ·
+    <code>lib/segment/src/index/hnsw_index/hnsw/gpu_build.rs:27</code> ·
+    <code>lib/segment/src/index/hnsw_index/gpu/gpu_devices_manager.rs:120</code> ·
+    <code>lib/segment/src/index/hnsw_index/gpu/mod.rs:23–56</code> ·
+    <code>qdrant/Dockerfile:1–180</code> · <code>qdrant/Cargo.toml:37</code> ·
+    <code>cuvs/rust/cuvs-sys/build.rs</code>, <code>cmake.rs:204</code> ·
+    <code>cuvs/fern/pages/jit_compilation.md</code>
+  </p>
+  <p><a href="../04-payload-links/index.html">← Task 4 · Payload links</a> · <a href="../00-overview/index.html">Overview →</a></p>
+</footer>
+
+</div>

@@ -1,0 +1,625 @@
+<title>Qdrant × cuVS: Complexity Overview</title>
+<link rel="stylesheet" href="../assets/report.css">
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · report 0 of 5 · overview</p>
+    <h1>How hard is it to let cuVS build Qdrant’s HNSW graph?</h1>
+    <p class="standfirst">
+      A field guide to the five sub-problems in <code>tasks/intro.md</code>, written for people who
+      know Qdrant but not cuVS, cuVS but not Qdrant, or neither. Everything here is read off the
+      real source of both projects — no hand-waving, with file references you can check.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html" aria-current="page">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+</ul>
+
+<h2><span class="num">§ 0.1</span>The one-paragraph version</h2>
+
+<p class="lede">
+  The plan is <strong>not</strong> to embed cuVS inside Qdrant. It is to let an external indexer
+  take over exactly one step of segment optimization — building the HNSW graph — and hand the
+  result back. That framing is what makes the project tractable: the surface between the two
+  systems is <em>four arrays</em> (vectors in, parameters in, adjacency out, id mapping out), not a
+  library merge. Three of the five sub-tasks are ordinary systems engineering. One (parameters) is
+  cheap to write and expensive to <em>trust</em>. One (payload links) is a genuinely open research
+  question, and the task description already sketches two ways to not answer it.
+</p>
+
+<div class="grid3">
+  <div class="stat"><div class="v">2&nbsp;of&nbsp;5</div><div class="k">sub-tasks are “write a converter and test it” — Tasks&nbsp;1 and&nbsp;3</div></div>
+  <div class="stat"><div class="v">1&nbsp;of&nbsp;5</div><div class="k">is ~40 lines of code and weeks of benchmarking — Task&nbsp;2</div></div>
+  <div class="stat"><div class="v">1&nbsp;of&nbsp;5</div><div class="k">has no known good answer and a documented escape hatch — Task&nbsp;4</div></div>
+</div>
+
+<h2><span class="num">§ 0.2</span>The complexity dashboard</h2>
+
+<p>
+  Every task in this report set is scored on the same five axes, 1–5 each, 25 max. The axes are
+  deliberately different <em>kinds</em> of hard — a task can be tiny to write and still be the
+  riskiest thing in the project.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr>
+      <th>Axis</th><th>What a 1 looks like</th><th>What a 5 looks like</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><td class="mono">conceptual</td><td>You can do it knowing one system</td><td>You must hold HNSW theory, CAGRA internals and Qdrant’s filtering trick in your head at once</td></tr>
+    <tr><td class="mono">volume</td><td>One function</td><td>A new subsystem with its own tests, config and failure modes</td></tr>
+    <tr><td class="mono">unknowns</td><td>Correctness is decidable by a unit test</td><td>Only a benchmark campaign can tell you whether it worked</td></tr>
+    <tr><td class="mono">blast&nbsp;radius</td><td>One file, feature-flagged</td><td>Touches storage, optimizers, cluster protocol, packaging and user-visible semantics</td></tr>
+    <tr><td class="mono">ops&nbsp;burden</td><td>No change to how Qdrant ships</td><td>New CUDA image lineage, GPU CI, driver and memory failure modes in production</td></tr>
+  </tbody>
+</table>
+</div>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 1000 400" role="img" aria-label="Bar chart of complexity scores for the five tasks, broken into five axes each">
+      <g class="m" font-size="11">
+        <!-- axis legend -->
+        <g transform="translate(20,18)">
+          <rect x="0"   y="0" width="11" height="11" rx="2" fill="var(--t1)"/><text x="17" y="9" class="s-soft">conceptual</text>
+          <rect x="110" y="0" width="11" height="11" rx="2" fill="var(--t2)"/><text x="127" y="9" class="s-soft">volume</text>
+          <rect x="200" y="0" width="11" height="11" rx="2" fill="var(--t3)"/><text x="217" y="9" class="s-soft">unknowns</text>
+          <rect x="300" y="0" width="11" height="11" rx="2" fill="var(--t4)"/><text x="317" y="9" class="s-soft">blast radius</text>
+          <rect x="410" y="0" width="11" height="11" rx="2" fill="var(--t5)"/><text x="427" y="9" class="s-soft">ops burden</text>
+        </g>
+      </g>
+
+      <g transform="translate(56,0)">
+      <!-- grid -->
+      <g class="st-rule" stroke-width="1" opacity=".45">
+        <line x1="250" y1="55" x2="250" y2="380"/>
+        <line x1="382" y1="55" x2="382" y2="380"/>
+        <line x1="514" y1="55" x2="514" y2="380"/>
+        <line x1="646" y1="55" x2="646" y2="380"/>
+        <line x1="778" y1="55" x2="778" y2="380"/>
+        <line x1="910" y1="55" x2="910" y2="380"/>
+      </g>
+      <g class="m s-faint" font-size="10" text-anchor="middle">
+        <text x="250" y="393">5</text><text x="382" y="393">10</text><text x="514" y="393">15</text>
+        <text x="646" y="393">20</text><text x="778" y="393">25</text>
+      </g>
+
+      <!-- rows: x0=118, 26.4px per point -->
+      <g font-size="13">
+        <!-- T1: 3,3,2,2,3 = 13 -->
+        <text x="108" y="86"  text-anchor="end" class="s-ink">Task 1 · Vectors in</text>
+        <g transform="translate(118,72)">
+          <rect x="0"     y="0" width="79.2" height="20" fill="var(--t1)"/>
+          <rect x="79.2"  y="0" width="79.2" height="20" fill="var(--t2)"/>
+          <rect x="158.4" y="0" width="52.8" height="20" fill="var(--t3)"/>
+          <rect x="211.2" y="0" width="52.8" height="20" fill="var(--t4)"/>
+          <rect x="264"   y="0" width="79.2" height="20" fill="var(--t5)"/>
+          <text x="356" y="15" class="m s-soft" font-size="12">13</text>
+        </g>
+
+        <!-- T2: 4,1,5,2,1 = 13 -->
+        <text x="108" y="147" text-anchor="end" class="s-ink">Task 2 · Parameters</text>
+        <g transform="translate(118,133)">
+          <rect x="0"     y="0" width="105.6" height="20" fill="var(--t1)"/>
+          <rect x="105.6" y="0" width="26.4"  height="20" fill="var(--t2)"/>
+          <rect x="132"   y="0" width="132"   height="20" fill="var(--t3)"/>
+          <rect x="264"   y="0" width="52.8"  height="20" fill="var(--t4)"/>
+          <rect x="316.8" y="0" width="26.4"  height="20" fill="var(--t5)"/>
+          <text x="356" y="15" class="m s-soft" font-size="12">13</text>
+        </g>
+
+        <!-- T3: 4,3,4,3,2 = 16 -->
+        <text x="108" y="208" text-anchor="end" class="s-ink">Task 3 · Graph out</text>
+        <g transform="translate(118,194)">
+          <rect x="0"     y="0" width="105.6" height="20" fill="var(--t1)"/>
+          <rect x="105.6" y="0" width="79.2"  height="20" fill="var(--t2)"/>
+          <rect x="184.8" y="0" width="105.6" height="20" fill="var(--t3)"/>
+          <rect x="290.4" y="0" width="79.2"  height="20" fill="var(--t4)"/>
+          <rect x="369.6" y="0" width="52.8"  height="20" fill="var(--t5)"/>
+          <text x="435" y="15" class="m s-soft" font-size="12">16</text>
+        </g>
+
+        <!-- T4: 5,4,5,4,3 = 21 -->
+        <text x="108" y="269" text-anchor="end" class="s-ink">Task 4 · Payload links</text>
+        <g transform="translate(118,255)">
+          <rect x="0"     y="0" width="132"   height="20" fill="var(--t1)"/>
+          <rect x="132"   y="0" width="105.6" height="20" fill="var(--t2)"/>
+          <rect x="237.6" y="0" width="132"   height="20" fill="var(--t3)"/>
+          <rect x="369.6" y="0" width="105.6" height="20" fill="var(--t4)"/>
+          <rect x="475.2" y="0" width="79.2"  height="20" fill="var(--t5)"/>
+          <text x="567" y="15" class="m s-soft" font-size="12">21</text>
+        </g>
+
+        <!-- T5: 3,4,3,5,5 = 20 -->
+        <text x="108" y="330" text-anchor="end" class="s-ink">Task 5 · Integration</text>
+        <g transform="translate(118,316)">
+          <rect x="0"     y="0" width="79.2"  height="20" fill="var(--t1)"/>
+          <rect x="79.2"  y="0" width="105.6" height="20" fill="var(--t2)"/>
+          <rect x="184.8" y="0" width="79.2"  height="20" fill="var(--t3)"/>
+          <rect x="264"   y="0" width="132"   height="20" fill="var(--t4)"/>
+          <rect x="396"   y="0" width="132"   height="20" fill="var(--t5)"/>
+          <text x="540" y="15" class="m s-soft" font-size="12">20</text>
+        </g>
+      </g>
+      </g>
+    </svg>
+  </div>
+  <figcaption>
+    Total bar length is the overall difficulty; the <em>shape</em> is what to plan around. Task&nbsp;2
+    is almost entirely yellow — the code is trivial, the uncertainty is not. Task&nbsp;5 is almost
+    entirely red/purple — nothing about it is algorithmically clever, it is just wide and touches
+    how Qdrant ships.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 0.3</span>The whole thing in one picture</h2>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 940 470" role="img" aria-label="Diagram of Qdrant's segment optimization pipeline with the cuVS detour and the five tasks marked on it">
+      <defs>
+        <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--ink-soft)"/>
+        </marker>
+        <marker id="arb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--bridge)"/>
+        </marker>
+      </defs>
+
+      <!-- lane labels -->
+      <text x="16" y="30" class="m f-q" font-size="12" font-weight="700">QDRANT · CPU / host</text>
+      <text x="16" y="360" class="m f-c" font-size="12" font-weight="700">cuVS · NVIDIA GPU</text>
+
+      <!-- qdrant lane -->
+      <rect x="10" y="40" width="920" height="120" rx="10" class="s-panel st-q" stroke-width="1.2" opacity="0.9"/>
+      <g font-size="12">
+        <g>
+          <rect x="26"  y="62" width="130" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="91" y="88"  text-anchor="middle" class="s-ink" font-weight="600">optimizer</text>
+          <text x="91" y="106" text-anchor="middle" class="s-soft" font-size="11">picks segments,</text>
+          <text x="91" y="121" text-anchor="middle" class="s-soft" font-size="11">takes CPU permit</text>
+        </g>
+        <g>
+          <rect x="186" y="62" width="150" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="261" y="88"  text-anchor="middle" class="s-ink" font-weight="600">SegmentBuilder</text>
+          <text x="261" y="106" text-anchor="middle" class="s-soft" font-size="11">copies vectors,</text>
+          <text x="261" y="121" text-anchor="middle" class="s-soft" font-size="11">quantizes, indexes payload</text>
+        </g>
+        <g>
+          <rect x="366" y="62" width="160" height="76" rx="7" class="s-panel st-b" stroke-width="2"/>
+          <text x="446" y="88"  text-anchor="middle" class="s-ink" font-weight="600">build_vector_index</text>
+          <text x="446" y="106" text-anchor="middle" class="f-b" font-size="11" font-weight="600">← the hook point</text>
+          <text x="446" y="121" text-anchor="middle" class="s-soft" font-size="11">Task 5 lives here</text>
+        </g>
+        <g>
+          <rect x="556" y="62" width="150" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="631" y="88"  text-anchor="middle" class="s-ink" font-weight="600">GraphLayersBuilder</text>
+          <text x="631" y="106" text-anchor="middle" class="s-soft" font-size="11">links per point,</text>
+          <text x="631" y="121" text-anchor="middle" class="s-soft" font-size="11">per level</text>
+        </g>
+        <g>
+          <rect x="736" y="62" width="178" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="825" y="88"  text-anchor="middle" class="s-ink" font-weight="600">links_compressed.bin</text>
+          <text x="825" y="106" text-anchor="middle" class="s-soft" font-size="11">+ graph.bin</text>
+          <text x="825" y="121" text-anchor="middle" class="s-soft" font-size="11">+ hnsw_config.json</text>
+        </g>
+      </g>
+      <g class="st-soft" stroke-width="1.4" fill="none" marker-end="url(#ar)">
+        <line x1="158" y1="100" x2="182" y2="100"/>
+        <line x1="338" y1="100" x2="362" y2="100"/>
+        <line x1="528" y1="100" x2="552" y2="100"/>
+        <line x1="708" y1="100" x2="732" y2="100"/>
+      </g>
+
+      <!-- cuvs lane -->
+      <rect x="200" y="300" width="600" height="120" rx="10" class="s-panel st-c" stroke-width="1.2" opacity="0.9"/>
+      <g font-size="12">
+        <g>
+          <rect x="222" y="322" width="164" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="304" y="348" text-anchor="middle" class="s-ink" font-weight="600">kNN graph</text>
+          <text x="304" y="366" text-anchor="middle" class="s-soft" font-size="11">IVF-PQ or NN-descent</text>
+          <text x="304" y="381" text-anchor="middle" class="s-soft" font-size="11">degree = intermediate</text>
+        </g>
+        <g>
+          <rect x="406" y="322" width="164" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="488" y="348" text-anchor="middle" class="s-ink" font-weight="600">cagra::optimize</text>
+          <text x="488" y="366" text-anchor="middle" class="s-soft" font-size="11">detour pruning,</text>
+          <text x="488" y="381" text-anchor="middle" class="s-soft" font-size="11">reverse edges, MST</text>
+        </g>
+        <g>
+          <rect x="590" y="322" width="188" height="76" rx="7" class="s-sunk st-rule"/>
+          <text x="684" y="348" text-anchor="middle" class="s-ink" font-weight="600">CAGRA graph</text>
+          <text x="684" y="366" text-anchor="middle" class="m s-soft" font-size="11">uint32[N × graph_degree]</text>
+          <text x="684" y="381" text-anchor="middle" class="s-soft" font-size="11">one flat level, in VRAM</text>
+        </g>
+      </g>
+      <g class="st-soft" stroke-width="1.4" fill="none" marker-end="url(#ar)">
+        <line x1="388" y1="360" x2="402" y2="360"/>
+        <line x1="572" y1="360" x2="586" y2="360"/>
+      </g>
+
+      <!-- crossing arrows -->
+      <g class="st-b" stroke-width="2" fill="none">
+        <path d="M 300 142 C 300 220, 260 240, 260 318" marker-end="url(#arb)"/>
+        <path d="M 700 318 C 700 240, 640 220, 640 142" marker-end="url(#arb)"/>
+      </g>
+
+      <!-- task chips on the crossings -->
+      <g font-size="11" class="m">
+        <rect x="182" y="196" width="196" height="44" rx="7" class="s-panel st-b" stroke-width="1.5"/>
+        <text x="280" y="214" text-anchor="middle" class="f-b" font-weight="700">TASK 1 · vectors in</text>
+        <text x="280" y="231" text-anchor="middle" class="s-soft">26 storage kinds → one matrix</text>
+
+        <rect x="560" y="196" width="196" height="44" rx="7" class="s-panel st-b" stroke-width="1.5"/>
+        <text x="658" y="214" text-anchor="middle" class="f-b" font-weight="700">TASK 3 · graph out</text>
+        <text x="658" y="231" text-anchor="middle" class="s-soft">flat degree-k → layered HNSW</text>
+
+        <rect x="392" y="248" width="156" height="40" rx="7" class="s-panel st-rule" stroke-width="1.2"/>
+        <text x="470" y="264" text-anchor="middle" class="s-ink" font-weight="700">TASK 2 · params</text>
+        <text x="470" y="280" text-anchor="middle" class="s-soft">m, ef_construct → degrees</text>
+
+        <rect x="10" y="196" width="156" height="40" rx="7" class="s-panel st-rule" stroke-width="1.2" stroke-dasharray="4 3"/>
+        <text x="88" y="212" text-anchor="middle" class="s-ink" font-weight="700">TASK 4 · payload</text>
+        <text x="88" y="228" text-anchor="middle" class="s-soft">the open question</text>
+      </g>
+
+      <!-- annotation -->
+      <text x="16" y="448" class="s-faint" font-size="11">
+        Everything above the fold already exists in Qdrant 1.19. Everything below already exists in cuVS 26.10. The five tasks are the arrows.
+      </text>
+    </svg>
+  </div>
+  <figcaption>
+    Read it as a detour: the optimizer’s normal path runs left to right along the top. The cuVS
+    variant drops out at <code>build_vector_index</code>, does the graph work on the GPU, and
+    re-enters at <code>GraphLayersBuilder</code> — which already has an
+    <code>add_new_point(point_id, links_by_level)</code> entry point, because the existing Vulkan
+    GPU builder needed exactly that.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 0.4</span>If you only know one of the two systems</h2>
+
+<div class="primer">
+  <div class="q">
+    <p class="who">You know Qdrant. Here is cuVS.</p>
+    <p>cuVS is NVIDIA’s CUDA vector-search library (Apache-2.0, RAPIDS release train, currently
+    26.10). The relevant algorithm is <strong>CAGRA</strong>: it builds an approximate kNN graph on
+    the GPU (via IVF-PQ or NN-descent), then <em>prunes</em> it into a navigable graph.</p>
+    <p>The mental model that matters: CAGRA’s output is <strong>one flat adjacency matrix</strong> —
+    <code>uint32[N × graph_degree]</code>, every row exactly the same width. No layers, no entry
+    point, no variable-length neighbour lists. It is HNSW’s level 0 and nothing else. CAGRA search
+    compensates by starting from many random seed nodes instead of one entry point.</p>
+    <p>It is a C++/CUDA library with a C API and a thin Rust crate. It does not know what a payload,
+    a segment or a point ID is.</p>
+  </div>
+  <div class="c">
+    <p class="who">You know cuVS. Here is Qdrant.</p>
+    <p>Qdrant is a Rust vector database. Data lives in <strong>segments</strong>; a background
+    <em>optimizer</em> periodically rebuilds a segment from scratch and, as part of that rebuild,
+    constructs the HNSW index for each named vector field.</p>
+    <p>Two things will surprise you. First, Qdrant’s HNSW is not vanilla: it adds
+    <strong>extra links from payload-correlated subgraphs</strong> so that filtered search stays on
+    the graph instead of falling back to brute force
+    (<a href="https://qdrant.tech/articles/filterable-hnsw/">filterable HNSW</a>). Second, the graph
+    is stored in a <strong>bit-packed, delta-encoded, level-sorted</strong> file format, optionally
+    with vectors inlined next to the links — not a plain adjacency array.</p>
+    <p>Qdrant already has GPU index building — but via <strong>Vulkan compute shaders</strong>, not
+    CUDA. This project asks whether a CUDA-specialised path beats it on NVIDIA hardware.</p>
+  </div>
+</div>
+
+<h2><span class="num">§ 0.5</span>Five structural mismatches, and how bad each one is</h2>
+
+<p>
+  Almost all the difficulty in this project traces back to five places where the two systems simply
+  do not agree about what a vector index <em>is</em>. Everything else is plumbing.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr><th>Mismatch</th><th style="width:26%">Qdrant</th><th style="width:26%">cuVS / CAGRA</th><th>Severity</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Graph shape</strong></td>
+      <td>Hierarchical, variable-degree, <code>m</code> above level 0 and <code>m0</code> at level 0</td>
+      <td>Flat, fixed-degree, exactly <code>graph_degree</code> per node</td>
+      <td><span class="pill hard">high</span> Task 3 must invent the hierarchy</td>
+    </tr>
+    <tr>
+      <td><strong>Search entry</strong></td>
+      <td>One entry point per graph, greedy descent through levels</td>
+      <td>Many random seeds per query, no entry point at all</td>
+      <td><span class="pill hard">high</span> a flat CAGRA graph searched HNSW-style is untested territory</td>
+    </tr>
+    <tr>
+      <td><strong>Storage layout</strong></td>
+      <td>26 dense/sparse/multi storage variants × 24 quantized variants, mmap / io_uring / RAM</td>
+      <td>One row-major matrix of <code>float</code>, <code>half</code>, <code>int8</code> or <code>uint8</code></td>
+      <td><span class="pill warn">medium</span> the happy path is small, the tail is long</td>
+    </tr>
+    <tr>
+      <td><strong>Filtering</strong></td>
+      <td>Extra links baked <em>into the graph</em> from payload blocks at build time</td>
+      <td>Filtering is a <em>search-time</em> bitset; no notion of building for a subset</td>
+      <td><span class="pill stop">critical</span> this is Task 4, and it has no clean answer</td>
+    </tr>
+    <tr>
+      <td><strong>Parameter semantics</strong></td>
+      <td><code>m</code>, <code>ef_construct</code> — user-facing, documented, stable</td>
+      <td><code>graph_degree</code>, <code>intermediate_graph_degree</code>, build algorithm, build quality</td>
+      <td><span class="pill warn">medium</span> cuVS ships a mapping; it is explicitly approximate</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 0.6</span>What is already built (more than you would expect)</h2>
+
+<div class="grid2">
+  <div class="panel">
+    <h4>On the Qdrant side</h4>
+    <ul>
+      <li><code>GraphLayersBuilder::add_new_point(id, links_by_level)</code> — accepts a
+        pre-computed graph instead of inserting point by point. Written for the Vulkan builder;
+        reusable verbatim.</li>
+      <li><code>serialize_graph_links(edges, format, hnsw_m, writer)</code> — takes
+        <code>Vec&lt;Vec&lt;Vec&lt;u32&gt;&gt;&gt;</code> and produces the on-disk format. You never
+        have to write the bit-packing yourself.</li>
+      <li>A whole GPU plumbing layer already exists: device manager, resource permits, feature flag
+        <code>--features=gpu</code>, separate GPU Docker images, config knobs. Task&nbsp;5 mostly
+        follows a path someone already walked.</li>
+      <li>ACORN filtered search is already implemented
+        (<code>search_on_level_acorn</code>) — the fallback in Task&nbsp;4 is not vapourware.</li>
+    </ul>
+  </div>
+  <div class="panel">
+    <h4>On the cuVS side</h4>
+    <ul>
+      <li><code>cagra::index_params::from_hnsw_params(shape, M, ef_construction, heuristic, metric)</code>
+        — NVIDIA already wrote the HNSW→CAGRA parameter mapping. Two heuristics, both one-liners.
+        Task&nbsp;2 starts from a real baseline.</li>
+      <li><code>cuvsCagraIndexGetGraph(index, DLManagedTensor*)</code> — hands you the adjacency
+        matrix as a zero-copy device view. No file round-trip needed for Task&nbsp;3.</li>
+      <li>A Rust crate (<code>rust/cuvs</code>) with CAGRA build/search/serialize, and a
+        <code>cuvs-sys</code> bindgen layer that allow-lists <em>every</em> <code>cuvs*</code>
+        function — so anything the C API exposes is reachable from Rust today.</li>
+      <li><code>hnsw::from_cagra</code> with <code>hierarchy = CPU | GPU</code> already synthesises
+        HNSW upper layers on top of a CAGRA graph. It is a reference implementation for the hardest
+        half of Task&nbsp;3 — even if the output format (hnswlib) is the wrong one.</li>
+    </ul>
+  </div>
+</div>
+
+<div class="note good">
+  <span class="tag">The single most useful fact in this report</span>
+  Both the “how do I turn HNSW knobs into CAGRA knobs” problem and the “how do I put layers on a
+  flat graph” problem have <em>existing implementations inside cuVS</em>. They are not solved for
+  Qdrant’s format, and they are explicitly documented as approximate — but nobody is starting from
+  a blank page.
+</div>
+
+<h2><span class="num">§ 0.7</span>Effort versus uncertainty</h2>
+
+<p>
+  The scores in §0.2 flatten something important. Below, the same five tasks are plotted by how much
+  code they need against how much of the answer is unknown before you start. The four quadrants
+  want completely different management.
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 440" role="img" aria-label="Scatter plot of the five tasks by code volume against uncertainty">
+      <!-- axes -->
+      <g class="st-rule" stroke-width="1.2">
+        <line x1="90" y1="380" x2="860" y2="380"/>
+        <line x1="90" y1="40"  x2="90"  y2="380"/>
+      </g>
+      <!-- quadrant split -->
+      <g class="st-rule" stroke-width="1" stroke-dasharray="4 4" opacity=".55">
+        <line x1="475" y1="40" x2="475" y2="380"/>
+        <line x1="90" y1="210" x2="860" y2="210"/>
+      </g>
+      <g class="s-faint m" font-size="11">
+        <text x="104" y="60">RESEARCH — measure first, code later</text>
+        <text x="489" y="60">CAMPAIGN — needs its own plan</text>
+        <text x="104" y="372">TRIVIAL</text>
+        <text x="489" y="372">GRIND — plain engineering, just a lot of it</text>
+      </g>
+      <!-- axis labels -->
+      <text x="475" y="415" text-anchor="middle" class="s-soft m" font-size="12">code volume →</text>
+      <text x="28" y="210" text-anchor="middle" class="s-soft m" font-size="12" transform="rotate(-90 28 210)">uncertainty →</text>
+
+      <!-- points -->
+      <g>
+        <!-- T2: low volume, high uncertainty -->
+        <circle cx="185" cy="105" r="15" fill="var(--t3)" opacity=".85"/>
+        <text x="185" y="110" text-anchor="middle" class="m" font-size="12" fill="#fff" font-weight="700">2</text>
+        <text x="210" y="100" class="s-ink" font-size="12.5" font-weight="600">Parameters</text>
+        <text x="210" y="117" class="s-soft" font-size="11">~40 lines. Weeks of recall/QPS benchmarking.</text>
+
+        <!-- T4: high volume, highest uncertainty -->
+        <circle cx="640" cy="82" r="17" fill="var(--t4)" opacity=".85"/>
+        <text x="640" y="87" text-anchor="middle" class="m" font-size="12" fill="#fff" font-weight="700">4</text>
+        <text x="666" y="77" class="s-ink" font-size="12.5" font-weight="600">Payload links</text>
+        <text x="666" y="94" class="s-soft" font-size="11">Thousands of tiny GPU builds, or admit defeat.</text>
+
+        <!-- T3: mid volume, mid-high uncertainty -->
+        <circle cx="500" cy="180" r="15" fill="var(--t2)" opacity=".85"/>
+        <text x="500" y="185" text-anchor="middle" class="m" font-size="12" fill="#fff" font-weight="700">3</text>
+        <text x="526" y="175" class="s-ink" font-size="12.5" font-weight="600">Graph out</text>
+        <text x="526" y="192" class="s-soft" font-size="11">Format work is knowable; “does it search well?” is not.</text>
+
+        <!-- T1: mid volume, low uncertainty -->
+        <circle cx="430" cy="300" r="15" fill="var(--t1)" opacity=".85"/>
+        <text x="430" y="305" text-anchor="middle" class="m" font-size="12" fill="#fff" font-weight="700">1</text>
+        <text x="456" y="295" class="s-ink" font-size="12.5" font-weight="600">Vectors in</text>
+        <text x="456" y="312" class="s-soft" font-size="11">You know when it is correct. It is just wide.</text>
+
+        <!-- T5: highest volume, low-mid uncertainty -->
+        <circle cx="760" cy="278" r="16" fill="var(--t5)" opacity=".85"/>
+        <text x="760" y="283" text-anchor="middle" class="m" font-size="12" fill="#fff" font-weight="700">5</text>
+        <text x="600" y="330" class="s-ink" font-size="12.5" font-weight="600">Integration</text>
+        <text x="600" y="347" class="s-soft" font-size="11">Two call sites, one packaging problem, many failure modes.</text>
+        <line x1="700" y1="326" x2="746" y2="292" class="st-rule" stroke-width="1"/>
+      </g>
+    </svg>
+  </div>
+  <figcaption>
+    Tasks&nbsp;1 and 5 can be estimated and scheduled. Tasks&nbsp;2 and 4 cannot — they need an
+    experiment budget, not a sprint. Task&nbsp;3 straddles: the serialization half is estimable, the
+    “is a pruned CAGRA graph actually navigable by Qdrant’s greedy search?” half is not.
+  </figcaption>
+</figure>
+
+<h2><span class="num">§ 0.8</span>A sequencing that de-risks early</h2>
+
+<p>
+  The order in <code>tasks/intro.md</code> is the logical order. It is not the order that finds out
+  fastest whether this works. The cheapest question to answer first is the one that can kill the
+  project: <em>does a CAGRA graph, dropped into Qdrant’s level 0, actually retrieve well when
+  Qdrant searches it?</em> That needs a slice of Tasks 1, 2 and 3 and nothing else.
+</p>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr><th style="width:8rem">Phase</th><th>What you build</th><th>What you learn</th><th>Kill criterion</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>P0</strong><br><span class="srcref">spike</span></td>
+      <td>Offline, outside Qdrant: dump one segment’s f32 vectors to a file, build CAGRA, write the
+        graph into <code>links_compressed.bin</code>, open the segment, measure recall/QPS.</td>
+      <td>Whether the whole premise holds. Also produces the first real numbers for Task&nbsp;2.</td>
+      <td>Recall at equal latency well below the CPU HNSW baseline and not fixable by degree tuning.</td>
+    </tr>
+    <tr>
+      <td><strong>P1</strong><br><span class="srcref">Tasks 1+3</span></td>
+      <td>A real reader over <code>VectorStorageEnum</code> for the dense f32/f16/u8 cases, and a
+        real writer into <code>GraphLayersBuilder</code>. Level synthesis decided here.</td>
+      <td>Whether the conversion cost is small next to the GPU build win.</td>
+      <td>Conversion + transfer dominates the build time.</td>
+    </tr>
+    <tr>
+      <td><strong>P2</strong><br><span class="srcref">Task 2</span></td>
+      <td>The parameter mapping, plus the benchmark harness that validates it across dimensions,
+        dataset sizes and metrics.</td>
+      <td>Whether Qdrant can keep <code>m</code>/<code>ef_construct</code> as the only user-facing knobs.</td>
+      <td>No mapping keeps recall and index size within tolerance across the matrix.</td>
+    </tr>
+    <tr>
+      <td><strong>P3</strong><br><span class="srcref">Task 5</span></td>
+      <td>The <code>edge.optimize</code> callback, then the cluster-side indexing API. Packaging,
+        device management, fallback-to-CPU on every error path.</td>
+      <td>Whether it can ship.</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td><strong>P4</strong><br><span class="srcref">Task 4</span></td>
+      <td>Only now: try payload-block graphs on GPU. Ship the “main graph on GPU, payload links on
+        CPU” hybrid as the default in the meantime.</td>
+      <td>Whether the GPU is worth using for thousands of small subgraphs.</td>
+      <td>Expected. Fall back to the hybrid permanently; it is a fine outcome.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note warn">
+  <span class="tag">Scope note</span>
+  Phase P4 is the one to protect the project from. Task&nbsp;4 is worth roughly as much effort as
+  Tasks 1, 2 and 3 combined, and the task description itself already offers two ways to skip it. Any
+  plan that puts it before a shipped P3 is a plan to spend the budget on the least certain part.
+</div>
+
+<h2><span class="num">§ 0.9</span>Who needs to be in the room</h2>
+
+<div class="tablewrap">
+<table>
+  <thead>
+    <tr><th>Skill</th><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>T5</th><th>Note</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Rust / Qdrant internals</td>
+      <td><span class="pill stop">must</span></td><td><span class="pill info">some</span></td>
+      <td><span class="pill stop">must</span></td><td><span class="pill stop">must</span></td>
+      <td><span class="pill stop">must</span></td>
+      <td>Only a handful of people know the graph-links format well.</td></tr>
+    <tr><td>CUDA / cuVS API</td>
+      <td><span class="pill warn">yes</span></td><td><span class="pill warn">yes</span></td>
+      <td><span class="pill warn">yes</span></td><td><span class="pill warn">yes</span></td>
+      <td><span class="pill info">some</span></td>
+      <td>Mostly API-level. Writing kernels is not required by any task.</td></tr>
+    <tr><td>ANN benchmarking / recall analysis</td>
+      <td><span class="pill info">some</span></td><td><span class="pill stop">must</span></td>
+      <td><span class="pill warn">yes</span></td><td><span class="pill stop">must</span></td>
+      <td><span class="pill info">some</span></td>
+      <td>The bottleneck skill for Tasks 2 and 4. Budget it like an engineer, not like a QA pass.</td></tr>
+    <tr><td>Build / packaging / CI with GPUs</td>
+      <td><span class="pill info">–</span></td><td><span class="pill info">–</span></td>
+      <td><span class="pill info">–</span></td><td><span class="pill info">–</span></td>
+      <td><span class="pill stop">must</span></td>
+      <td>New CUDA image lineage; today’s GPU images are Vulkan-based, not CUDA.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 0.10</span>Glossary</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:14rem">Term</th><th>Meaning in this project</th></tr></thead>
+  <tbody>
+    <tr><td class="mono">segment</td><td>Qdrant’s unit of storage. A collection is many segments; optimizers rebuild them in the background. One HNSW graph is built per named vector per segment.</td></tr>
+    <tr><td class="mono">PointOffsetType</td><td><code>u32</code>. A point’s <em>internal</em> id inside one segment — the id that appears in the graph. Not the user-facing point id.</td></tr>
+    <tr><td class="mono">m / m0</td><td>Qdrant’s HNSW degree above level 0 and at level 0. <code>m0 = 2·m</code> by default.</td></tr>
+    <tr><td class="mono">ef_construct</td><td>Candidate-list size while inserting a point. Bigger = better graph, slower build.</td></tr>
+    <tr><td class="mono">graph_degree</td><td>CAGRA’s single, fixed out-degree. The closest analogue to <code>m0</code>.</td></tr>
+    <tr><td class="mono">intermediate_graph_degree</td><td>Degree of the raw kNN graph CAGRA prunes down from. Roughly the analogue of <code>ef_construct</code>’s role.</td></tr>
+    <tr><td class="mono">CAGRA</td><td>cuVS’s GPU graph index: build a kNN graph, then prune it into a navigable one.</td></tr>
+    <tr><td class="mono">NN-descent / IVF-PQ</td><td>The two ways CAGRA gets its initial kNN graph. cuVS picks NN-descent below 1M rows, IVF-PQ above.</td></tr>
+    <tr><td class="mono">payload block</td><td>A subset of points in a segment sharing a payload value (e.g. <code>tenant_id = 42</code>). Qdrant builds a small extra HNSW over each and merges its links into the main graph.</td></tr>
+    <tr><td class="mono">ACORN</td><td>A filtered-search strategy that expands two hops through non-matching neighbours instead of relying on extra links. Already in Qdrant, off by default.</td></tr>
+    <tr><td class="mono">DLPack</td><td>The tensor-interchange struct cuVS’s C API speaks. How a Rust caller hands cuVS a matrix and gets the graph back.</td></tr>
+    <tr><td class="mono">mdspan / raft</td><td>C++ multidimensional array views used throughout cuVS. You meet them only if you go below the C API.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 0.11</span>Where these facts come from</h2>
+
+<p class="srcref">
+  qdrant/qdrant @ 74f3e85 (v1.19.0) · rapidsai/cuvs @ 0dd9693 (26.10.00). Both Apache-2.0.
+  Every claim in these five reports is traceable to a file in one of those two trees; per-task
+  reports cite paths and line numbers inline. Nothing here was taken from documentation alone where
+  the source could be read instead.
+</p>
+
+<footer class="rep">
+  <p>
+    Report 0 of 5 ·
+    <a href="../01-vector-conversion/index.html">Task 1 · Vectors in</a> ·
+    <a href="../02-parameter-conversion/index.html">Task 2 · Parameters</a> ·
+    <a href="../03-graph-conversion/index.html">Task 3 · Graph out</a> ·
+    <a href="../04-payload-links/index.html">Task 4 · Payload links</a> ·
+    <a href="../05-qdrant-integration/index.html">Task 5 · Integration</a>
+  </p>
+  <p>Analysis only — this report proposes no code changes to either project.</p>
+</footer>
+
+</div>
