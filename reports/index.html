@@ -1,0 +1,154 @@
+<title>Qdrant × cuVS — Complexity Reports</title>
+<link rel="stylesheet" href="assets/report.css">
+<style>
+  .cards { display: grid; gap: .85rem; margin: 1.6rem 0; }
+  .card {
+    display: grid; grid-template-columns: 3.2rem 1fr auto; gap: 1rem; align-items: start;
+    background: var(--bg-panel); border: 1px solid var(--rule); border-radius: 10px;
+    padding: 1rem 1.2rem; text-decoration: none; color: inherit;
+  }
+  .card:hover { border-color: var(--rule-hard); }
+  .card .idx {
+    font-family: var(--mono); font-size: 1.5rem; font-weight: 700; line-height: 1;
+    color: var(--ink-faint); letter-spacing: -.03em;
+  }
+  .card h3 { margin: 0 0 .2rem; font-size: 1.04rem; }
+  .card p { margin: 0; font-size: .89rem; color: var(--ink-soft); }
+  .card .sc { text-align: right; white-space: nowrap; }
+  .card .sc b { font-family: var(--mono); font-size: 1.2rem; font-weight: 700; display: block; line-height: 1.1; }
+  .card .sc span { font-family: var(--mono); font-size: .68rem; color: var(--ink-faint); }
+  .sc.ok b { color: var(--warn); } .sc.hard b { color: var(--hard); } .sc.stop b { color: var(--stop); }
+  @media (max-width: 40rem) {
+    .card { grid-template-columns: 2.4rem 1fr; }
+    .card .sc { grid-column: 2; text-align: left; margin-top: .4rem; }
+    .card .sc b { display: inline; }
+  }
+</style>
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · reports</p>
+    <h1>Qdrant × cuVS: how hard is external indexing?</h1>
+    <p class="standfirst">
+      An analysis of the five sub-tasks in <code>tasks/intro.md</code> — what each one actually
+      requires, how hard it is, and why. Written so that someone who knows Qdrant but not cuVS, cuVS
+      but not Qdrant, or neither, can follow it.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<div class="note">
+  <span class="tag">Provenance</span>
+  Read off the upstream sources — <code>qdrant/qdrant</code> @ <code>74f3e85</code> (1.19.0) and
+  <code>rapidsai/cuvs</code> @ <code>0dd9693</code> (26.10.00), both Apache-2.0. Every claim is
+  traceable to a file in one of those trees; paths and line numbers are cited inline in each report.
+  <strong>These reports change no code.</strong>
+</div>
+
+<h2><span class="num">§</span>The reports</h2>
+
+<div class="cards">
+  <a class="card" href="00-overview/index.html">
+    <span class="idx">0</span>
+    <span>
+      <h3>Overview</h3>
+      <p>The whole picture, the complexity dashboard, the recommended sequencing, and the glossary. Start here.</p>
+    </span>
+    <span class="sc"><b>—</b><span>hub</span></span>
+  </a>
+
+  <a class="card" href="01-vector-conversion/index.html">
+    <span class="idx">1</span>
+    <span>
+      <h3>Vectors in</h3>
+      <p>Wide but knowable. Only 12 of Qdrant’s 26 storage variants matter, and they collapse into three element types behind one trait.</p>
+    </span>
+    <span class="sc ok"><b>13</b><span>/25</span></span>
+  </a>
+
+  <a class="card" href="02-parameter-conversion/index.html">
+    <span class="idx">2</span>
+    <span>
+      <h3>Parameters</h3>
+      <p>~40 lines of code and weeks of benchmarking. cuVS already ships the mapping; nobody has validated it against Qdrant.</p>
+    </span>
+    <span class="sc ok"><b>13</b><span>/25</span></span>
+  </a>
+
+  <a class="card" href="03-graph-conversion/index.html">
+    <span class="idx">3</span>
+    <span>
+      <h3>Graph out</h3>
+      <p>The pivotal task. A flat CAGRA graph has no hierarchy and no entry point, and Qdrant’s search assumes both.</p>
+    </span>
+    <span class="sc hard"><b>16</b><span>/25</span></span>
+  </a>
+
+  <a class="card" href="04-payload-links/index.html">
+    <span class="idx">4</span>
+    <span>
+      <h3>Payload links</h3>
+      <p>Structurally incompatible with CAGRA. Defer it deliberately — the task text already offers two escape hatches.</p>
+    </span>
+    <span class="sc stop"><b>21</b><span>/25</span></span>
+  </a>
+
+  <a class="card" href="05-qdrant-integration/index.html">
+    <span class="idx">5</span>
+    <span>
+      <h3>Integration</h3>
+      <p>Nothing clever, everything wide. Two call sites, a cancellation mismatch, and a third Docker lineage carrying CUDA.</p>
+    </span>
+    <span class="sc hard"><b>20</b><span>/25</span></span>
+  </a>
+</div>
+
+<h2><span class="num">§</span>How the scoring works</h2>
+
+<p>
+  Every task is scored 1–5 on five axes, 25 max. Totals are less informative than <em>shape</em> —
+  Task&nbsp;2 scores the same total as Task&nbsp;1 and is a completely different kind of work.
+</p>
+
+<ul>
+  <li><strong>conceptual</strong> — how much of both systems you must hold in your head</li>
+  <li><strong>volume</strong> — how much code</li>
+  <li><strong>unknowns</strong> — how much can only be settled by measurement</li>
+  <li><strong>blast radius</strong> — how much of Qdrant it touches</li>
+  <li><strong>ops burden</strong> — what it does to how Qdrant builds, ships and runs</li>
+</ul>
+
+<h2><span class="num">§</span>The three conclusions that matter</h2>
+
+<ol>
+  <li>
+    <strong>Neither hard problem starts from a blank page.</strong> cuVS already ships an
+    HNSW→CAGRA parameter mapping (<code>cagra::index_params::from_hnsw_params</code>) and an HNSW
+    hierarchy synthesiser (<code>hnsw::from_cagra</code> with <code>hierarchy = CPU|GPU</code>). Both
+    are documented as approximate and neither targets Qdrant’s format — but they are reference
+    implementations, not blank pages.
+  </li>
+  <li>
+    <strong>Do the cheapest experiment before committing.</strong> Offline, outside Qdrant: dump one
+    segment, build CAGRA, write the graph into <code>links_compressed.bin</code>, reopen the segment,
+    measure recall. That slice of Tasks 1–3 answers the question that can kill the project — <em>does
+    Qdrant’s single-entry greedy search work on a flat CAGRA graph?</em> — in days rather than months.
+  </li>
+  <li>
+    <strong>Task 4 is worth about as much as Tasks 1–3 combined.</strong> Ship “main graph on GPU,
+    payload links on CPU” and revisit later. The one thing not to do is drop payload links silently
+    and benchmark only unfiltered queries — the existing Vulkan GPU path <em>does</em> support them,
+    so a cuVS path without them is a regression on filter-heavy workloads.
+  </li>
+</ol>
+
+<footer class="rep">
+  <p>
+    Source repository: <a href="https://github.com/qdrant/qdrant-to-cuvs">qdrant/qdrant-to-cuvs</a> ·
+    each report also has a Markdown summary next to it for reading on GitHub.
+  </p>
+</footer>
+
+</div>

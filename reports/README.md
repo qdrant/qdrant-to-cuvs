@@ -14,20 +14,34 @@ cuVS, cuVS but not Qdrant, or neither, can follow it.
 Every claim is traceable to a file in one of those trees; paths and line numbers are cited
 inline in each report.
 
+## Reading them
+
+The reports are HTML pages with inline SVG diagrams. Three ways to read them rendered:
+
+- **GitHub Pages** — <https://qdrant.github.io/qdrant-to-cuvs/> once Pages is enabled
+  (Settings → Pages → Source: *GitHub Actions*; `.github/workflows/pages.yml` does the rest).
+- **No setup at all** — githack serves the raw files with the right MIME types:
+  <https://raw.githack.com/qdrant/qdrant-to-cuvs/master/reports/index.html>
+  (swap `master` for a branch name to preview before merge).
+- **Locally** — `git clone` and open `reports/index.html`; everything is self-contained,
+  no CDN and no web fonts.
+
+The Markdown summary in each folder is the version that renders directly on GitHub.
+
 ## Read in this order
 
 | # | Report | Score | One line |
 |---|---|---|---|
-| 0 | [Overview](00-overview/index.html) | — | The whole picture, the dashboard, the sequencing, the glossary |
-| 1 | [Vectors in](01-vector-conversion/index.html) | **13**/25 | Wide but knowable. Start here — everything else depends on it |
-| 2 | [Parameters](02-parameter-conversion/index.html) | **13**/25 | ~40 lines of code, weeks of benchmarking |
-| 3 | [Graph out](03-graph-conversion/index.html) | **16**/25 | The pivotal task. A flat graph has no hierarchy |
-| 4 | [Payload links](04-payload-links/index.html) | **21**/25 | Structurally incompatible with CAGRA. Defer it, on the record |
-| 5 | [Integration](05-qdrant-integration/index.html) | **20**/25 | Nothing clever, everything wide. Build system + packaging |
+| 0 | [Overview](00-overview/README.md) | — | The whole picture, the dashboard, the sequencing, the glossary |
+| 1 | [Vectors in](01-vector-conversion/README.md) | **13**/25 | Wide but knowable. Start here — everything else depends on it |
+| 2 | [Parameters](02-parameter-conversion/README.md) | **13**/25 | ~40 lines of code, weeks of benchmarking |
+| 3 | [Graph out](03-graph-conversion/README.md) | **16**/25 | The pivotal task. A flat graph has no hierarchy |
+| 4 | [Payload links](04-payload-links/README.md) | **21**/25 | Structurally incompatible with CAGRA. Defer it, on the record |
+| 5 | [Integration](05-qdrant-integration/README.md) | **20**/25 | Nothing clever, everything wide. Build system + packaging |
 
-Each report is a self-contained HTML page (open it in a browser — the shared stylesheet lives in
-[`assets/report.css`](assets/report.css)), with a Markdown summary next to it for reading on
-GitHub.
+Table links go to the Markdown summaries so they render here on GitHub. The full illustrated
+report is `index.html` in the same folder; the shared stylesheet lives in
+[`assets/report.css`](assets/report.css).
 
 ## Scoring
 
