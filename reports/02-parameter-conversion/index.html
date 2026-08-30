@@ -23,6 +23,7 @@
   <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
   <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
   <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+  <li><a href="../06-exclusions/index.html">6 · Exclusions</a></li>
 </ul>
 
 <p>
@@ -110,7 +111,7 @@
 
         <rect x="600" y="286" width="306" height="52" rx="7" class="s-panel st-c" stroke-width="1.4"/>
         <text x="616" y="308" class="s-ink m" font-weight="700">metric + guarantee_connectivity</text>
-        <text x="616" y="327" class="s-soft" font-size="11.5">L2 · IP · Cosine · Hamming; optional MST pass</text>
+        <text x="616" y="327" class="s-soft" font-size="11.5">L2 · IP · Cosine · L1 · Hamming; MST optional</text>
       </g>
 
       <!-- mapping arrows -->
@@ -366,7 +367,7 @@
     <tr><td class="mono">1</td><td>A <code>HnswConfig → cagra::index_params</code> function</td><td><span class="pill ok">S</span></td>
       <td>Either call <code>cuvsCagraIndexParamsFromHnswParams</code> or reimplement it in Rust so the formula is visible and versioned in Qdrant’s tree. <strong>Prefer reimplementing</strong> — otherwise a cuVS upgrade silently changes every index Qdrant builds.</td></tr>
     <tr><td class="mono">2</td><td>Metric mapping + rejection of unsupported combinations</td><td><span class="pill ok">S</span></td>
-      <td>Shared with Task 1. Manhattan has no CAGRA equivalent.</td></tr>
+      <td>Shared with Task 1. Note that L1 constrains the <em>build algorithm</em>, not just the metric field — it must force NN-descent, overriding the size-based heuristic.</td></tr>
     <tr><td class="mono">3</td><td>Clamping policy for out-of-range derived values</td><td><span class="pill ok">S</span></td>
       <td>And a decision about whether clamping is silent, logged, or surfaced in telemetry.</td></tr>
     <tr><td class="mono">4</td><td>Recall/QPS harness comparing CPU-built and cuVS-built segments</td><td><span class="pill hard">L</span></td>

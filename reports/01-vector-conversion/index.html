@@ -23,6 +23,7 @@
   <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
   <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
   <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+  <li><a href="../06-exclusions/index.html">6 · Exclusions</a></li>
 </ul>
 
 <p>
@@ -192,9 +193,11 @@
 <h3>Problem 2 — Metrics do not line up one-for-one</h3>
 
 <p>
-  CAGRA accepts <code>L2Expanded</code>, <code>InnerProduct</code>, <code>CosineExpanded</code>, and
-  <code>BitwiseHamming</code> (int8/uint8 only). Qdrant offers <code>Cosine</code>,
-  <code>Euclid</code>, <code>Dot</code>, <code>Manhattan</code>.
+  CAGRA’s distance kernels cover <code>L2Expanded</code>, <code>InnerProduct</code>,
+  <code>CosineExpanded</code>, <code>L1</code>, and <code>BitwiseHamming</code> (int8/uint8 only).
+  Qdrant offers <code>Cosine</code>, <code>Euclid</code>, <code>Dot</code>,
+  <code>Manhattan</code>. All four map — but the <em>build path</em> is narrower than the kernel
+  set, which is where the one real gap hides.
 </p>
 
 <div class="tablewrap">
@@ -204,16 +207,24 @@
     <tr><td>Dot</td><td class="mono">InnerProduct</td><td>Direct.</td></tr>
     <tr><td>Euclid</td><td class="mono">L2Expanded</td><td>Direct for graph building — squared vs. non-squared only affects reported scores, not neighbour ordering.</td></tr>
     <tr><td>Cosine</td><td class="mono">InnerProduct</td><td><strong>Free win.</strong> Qdrant normalises cosine vectors at write time (<code>CosineMetric::preprocess</code>), so what is in storage is already unit-length. No need for <code>CosineExpanded</code>, and no re-normalisation pass.</td></tr>
-    <tr><td>Manhattan</td><td class="mono">—</td><td><span class="pill stop">unsupported</span> No L1 in CAGRA. Either fall back to the CPU builder for Manhattan collections, or accept an L2-built graph for an L1-scored index and measure how much recall that actually costs.</td></tr>
+    <tr><td>Manhattan</td><td class="mono">L1</td><td><span class="pill warn">supported, with a catch</span> CAGRA compiles L1 distance kernels, and NN-descent documents L1 among its metrics. But <strong>IVF-PQ rejects it</strong> — and cuVS’s own <code>graph_build_heuristic</code> switches to IVF-PQ at 1M rows. So Manhattan works only if the build algorithm is <em>pinned</em> to NN-descent regardless of dataset size.</td></tr>
   </tbody>
 </table>
 </div>
 
-<div class="note">
-  <span class="tag">Worth measuring, not assuming</span>
-  The “build with L2, search with L1” shortcut is not obviously wrong — graph navigability under one
-  metric often transfers to a similar metric — but it is exactly the kind of thing that looks fine
-  on a benchmark dataset and degrades on real data. Treat it as an experiment, not a decision.
+<div class="note warn">
+  <span class="tag">The Manhattan trap is the algorithm, not the metric</span>
+  <p>It is easy to read “CAGRA supports L1” and stop there. The support is real —
+  <code>compute_distance_standard_matrix.json</code> lists <code>L1</code> alongside
+  <code>L2Expanded</code>, <code>InnerProduct</code> and <code>CosineExpanded</code>, and
+  <code>nn_descent.hpp</code> documents it — but it does not reach every build path.
+  <code>build_knn_graph&lt;IVF-PQ&gt;</code> asserts on exactly three metrics and L1 is not one of
+  them.</p>
+  <p>Left on defaults, a Manhattan collection therefore builds fine while segments stay under 1M
+  points and starts failing once they cross it, because the heuristic silently switches algorithm.
+  That is a worse failure mode than a flat refusal: it is size-dependent and it appears in
+  production rather than in testing. Pin <code>nn_descent_params</code> for L1, or reject L1 up
+  front — but do not leave it on <code>Auto</code>.</p>
 </div>
 
 <h3>Problem 3 — Segments are bigger than GPUs</h3>
@@ -379,7 +390,7 @@
 <ul class="checklist">
   <li>Is the host→device copy cost material next to the CAGRA build itself? (For 3&nbsp;GB over PCIe 4.0 ×16 it is a few seconds — likely noise against a full graph build, but measure it before designing around it.)</li>
   <li>Do we send f32, or downcast to f16 on the way out? Qdrant already has a <code>gpu_force_half_precision</code> setting for the Vulkan path — the same trade probably applies, halving transfer and VRAM at some recall cost.</li>
-  <li>Manhattan: fall back to CPU, or build with L2 and measure the damage?</li>
+  <li>Manhattan: pin the build algorithm to NN-descent (works at any size, but gives up the IVF-PQ path that cuVS prefers above 1M rows), or refuse L1 and keep those collections on CPU?</li>
   <li>TurboQuant-primary segments: CPU-only forever, or is a decode path worth it?</li>
   <li>Does the eligibility check live in <code>segment</code> (near the storage enum) or in a new crate? This decides whether a cuVS dependency leaks into <code>lib/segment</code>’s compile graph — see Task&nbsp;5.</li>
 </ul>

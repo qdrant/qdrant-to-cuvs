@@ -25,8 +25,11 @@ cuVS wants one thing: a row-major contiguous `[n_rows, dim]` matrix of `float`, 
 
 2. **Metrics do not line up.** `Dot → InnerProduct`, `Euclid → L2Expanded`, and
    `Cosine → InnerProduct` for free (Qdrant normalises at write time, so stored cosine vectors are
-   already unit-length). **Manhattan has no CAGRA equivalent** — fall back to CPU, or build with L2
-   and measure the damage.
+   already unit-length). **Manhattan maps to `L1`, but only through NN-descent** — CAGRA compiles L1
+   kernels and NN-descent documents the metric, yet `build_knn_graph<IVF-PQ>` asserts on
+   {L2Expanded, InnerProduct, CosineExpanded} only. Since cuVS's `graph_build_heuristic` switches to
+   IVF-PQ at 1M rows, an L1 collection left on `Auto` builds fine until segments cross that
+   threshold and then fails. Pin `nn_descent_params` for L1, or refuse it up front.
 
 3. **Segments are bigger than GPUs.** 1M × 768 f32 is 3.07 GB, plus 512 MB for the intermediate
    kNN graph at degree 128. Escape routes, in order of preference: host-memory dataset (cuVS has

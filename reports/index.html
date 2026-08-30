@@ -103,6 +103,15 @@
     </span>
     <span class="sc hard"><b>20</b><span>/25</span></span>
   </a>
+
+  <a class="card" href="06-exclusions/index.html">
+    <span class="idx">6</span>
+    <span>
+      <h3>What we have to leave out</h3>
+      <p>Every incompatibility across all five tasks, in one place, tiered by what you do about it. This is the spec for the eligibility gate.</p>
+    </span>
+    <span class="sc"><b>21</b><span>items</span></span>
+  </a>
 </div>
 
 <h2><span class="num">§</span>How the scoring works</h2>
@@ -120,7 +129,7 @@
   <li><strong>ops burden</strong> — what it does to how Qdrant builds, ships and runs</li>
 </ul>
 
-<h2><span class="num">§</span>The three conclusions that matter</h2>
+<h2><span class="num">§</span>The four conclusions that matter</h2>
 
 <ol>
   <li>
@@ -141,6 +150,13 @@
     payload links on CPU” and revisit later. The one thing not to do is drop payload links silently
     and benchmark only unfiltered queries — the existing Vulkan GPU path <em>does</em> support them,
     so a cuVS path without them is a regression on filter-heavy workloads.
+  </li>
+  <li>
+    <strong>The cuVS path is an accelerator, not a replacement.</strong> Twenty-one distinct
+    incompatibilities and degradations are catalogued in
+    <a href="06-exclusions/index.html">report 6</a> — seven of them structural. None blocks the
+    project; together they mean the CPU builder has to keep working and keep being the destination
+    for everything cuVS cannot take.
   </li>
 </ol>
 

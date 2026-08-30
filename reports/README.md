@@ -38,6 +38,7 @@ The Markdown summary in each folder is the version that renders directly on GitH
 | 3 | [Graph out](03-graph-conversion/README.md) | **16**/25 | The pivotal task. A flat graph has no hierarchy |
 | 4 | [Payload links](04-payload-links/README.md) | **21**/25 | Structurally incompatible with CAGRA. Defer it, on the record |
 | 5 | [Integration](05-qdrant-integration/README.md) | **20**/25 | Nothing clever, everything wide. Build system + packaging |
+| 6 | [What we have to leave out](06-exclusions/README.md) | 21 items | Cross-cutting: every incompatibility, tiered. The spec for the eligibility gate |
 
 Table links go to the Markdown summaries so they render here on GitHub. The full illustrated
 report is `index.html` in the same folder; the shared stylesheet lives in
@@ -68,7 +69,12 @@ scheduled, Task 2 can only be measured.
    That slice of Tasks 1–3 answers the question that can kill the project — *does Qdrant's
    single-entry greedy search work on a flat CAGRA graph?* — in days rather than months.
 
-3. **Task 4 is worth about as much as Tasks 1–3 combined, and the task text already offers two
+3. **The cuVS path is an accelerator, not a replacement.** Report 6 catalogues 21 distinct
+   incompatibilities and degradations — 7 of them structural, 6 of them silent quality regressions
+   rather than errors. None blocks the project. Together they mean the CPU builder stays, and every
+   exclusion must route to it and log rather than failing the optimization.
+
+4. **Task 4 is worth about as much as Tasks 1–3 combined, and the task text already offers two
    ways to skip it.** Ship "main graph on GPU, payload links on CPU" and revisit later. The one
    thing not to do is drop payload links silently and benchmark only unfiltered queries — the
    existing Vulkan GPU path *does* support them, so a cuVS path without them is a regression on
