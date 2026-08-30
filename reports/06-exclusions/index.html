@@ -1,0 +1,549 @@
+<title>What We Have To Leave Out</title>
+<link rel="stylesheet" href="../assets/report.css">
+<style>
+  .tier { border: 1px solid var(--rule); border-radius: 12px; margin: 1.5rem 0; overflow: hidden; background: var(--bg-panel); }
+  .tier > header { padding: .85rem 1.15rem; border-bottom: 1px solid var(--rule); background: var(--bg-sunk); }
+  .tier > header h3 { margin: 0 0 .15rem; font-size: 1.06rem; }
+  .tier > header p { margin: 0; font-size: .87rem; color: var(--ink-soft); max-width: 62ch; }
+  .tier .rule { font-family: var(--mono); font-size: .7rem; letter-spacing: .07em; text-transform: uppercase; }
+  .tier-a > header { border-left: 4px solid var(--stop); } .tier-a .rule { color: var(--stop); }
+  .tier-b > header { border-left: 4px solid var(--hard); } .tier-b .rule { color: var(--hard); }
+  .tier-c > header { border-left: 4px solid var(--warn); } .tier-c .rule { color: var(--warn); }
+  .tier-d > header { border-left: 4px solid var(--ink-faint); } .tier-d .rule { color: var(--ink-faint); }
+
+  .item { padding: 1rem 1.15rem; border-bottom: 1px solid var(--rule); }
+  .item:last-child { border-bottom: 0; }
+  .item h4 { margin: 0 0 .35rem; font-family: var(--sans); font-size: .99rem; font-weight: 640;
+             color: var(--ink); letter-spacing: -.005em; text-transform: none; }
+  .item p { margin: .4rem 0; font-size: .92rem; max-width: 66ch; }
+  .item .det {
+    margin-top: .6rem; font-family: var(--mono); font-size: .76rem; color: var(--ink-faint);
+    background: var(--bg-sunk); border: 1px solid var(--rule); border-radius: 6px;
+    padding: .45rem .65rem; overflow-x: auto; white-space: pre-wrap; line-height: 1.55;
+  }
+  .item .det b { color: var(--ink-soft); font-weight: 600; }
+  .id { font-family: var(--mono); font-size: .72rem; color: var(--ink-faint); letter-spacing: .06em; }
+</style>
+
+<header class="masthead">
+  <div class="wrap">
+    <p class="kicker">qdrant-to-cuvs · cross-cutting · exclusions</p>
+    <h1>What we have to leave out</h1>
+    <p class="standfirst">
+      Every incompatibility found across the five task reports, collected in one place and sorted by
+      what you actually do about it. Read together, these are the specification for one function:
+      the gate that decides whether a given segment may be handed to cuVS at all — and the list of
+      promises Qdrant currently makes that a cuVS path cannot keep.
+    </p>
+  </div>
+</header>
+
+<div class="wrap">
+
+<ul class="tasknav">
+  <li><a href="../00-overview/index.html">0 · Overview</a></li>
+  <li><a href="../01-vector-conversion/index.html">1 · Vectors in</a></li>
+  <li><a href="../02-parameter-conversion/index.html">2 · Parameters</a></li>
+  <li><a href="../03-graph-conversion/index.html">3 · Graph out</a></li>
+  <li><a href="../04-payload-links/index.html">4 · Payload links</a></li>
+  <li><a href="../05-qdrant-integration/index.html">5 · Integration</a></li>
+  <li><a href="../06-exclusions/index.html" aria-current="page">6 · Exclusions</a></li>
+</ul>
+
+<p>
+  <span class="pill stop">7 hard exclusions</span>
+  <span class="pill hard">5 deliberate v1 exclusions</span>
+  <span class="pill warn">6 capabilities degraded</span>
+  <span class="pill info">3 roads not taken</span>
+</p>
+
+<h2><span class="num">§ 6.1</span>The one rule that makes the rest safe</h2>
+
+<div class="note bad">
+  <span class="tag">Non-negotiable</span>
+  <p><strong>Every exclusion on this page must route to the CPU builder and log. None of them may
+  fail the optimization.</strong></p>
+  <p>An optimizer that errors out takes a segment permanently out of service and retries forever.
+  The Vulkan path already has the right shape to copy —
+  <code>build_main_graph_on_gpu</code> returns
+  <code>OperationResult&lt;Option&lt;GraphLayersBuilder&gt;&gt;</code>, and <code>None</code> simply
+  means “carry on with the CPU”. Write that signature first, before any of the cuVS code, so there
+  is never a moment where an unhandled case has nowhere to go.</p>
+  <p>The corollary matters just as much: <strong>the eligibility check must default to
+  “ineligible”</strong>. A storage variant, metric or config added to Qdrant next year must fall
+  into the CPU branch by construction, not by someone remembering to update a match arm.</p>
+</div>
+
+<h2><span class="num">§ 6.2</span>How the tiers differ</h2>
+
+<div class="tablewrap">
+<table>
+  <thead><tr><th style="width:6rem">Tier</th><th>Meaning</th><th>Who can change it</th></tr></thead>
+  <tbody>
+    <tr><td><span class="pill stop">A</span></td>
+      <td><strong>Hard.</strong> cuVS cannot do this, given what it is. Route to CPU and stop thinking about it.</td>
+      <td>Only NVIDIA, by shipping something new.</td></tr>
+    <tr><td><span class="pill hard">B</span></td>
+      <td><strong>Deliberate v1 exclusion.</strong> Possible in principle; not worth the cost now.</td>
+      <td>Us, later, with evidence.</td></tr>
+    <tr><td><span class="pill warn">C</span></td>
+      <td><strong>Degraded capability.</strong> It still works, but worse than the CPU path. These are the ones that generate support tickets.</td>
+      <td>Us, with engineering — mostly by working around cuVS rather than in it.</td></tr>
+    <tr><td><span class="pill info">D</span></td>
+      <td><strong>Road not taken.</strong> A design option we considered and rejected. Recorded so nobody re-proposes it without new information.</td>
+      <td>Us, if the reasoning stops holding.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2><span class="num">§ 6.3</span>Tier A — hard exclusions</h2>
+
+<div class="tier tier-a">
+  <header>
+    <p class="rule">Route to CPU · not fixable from our side</p>
+    <h3>Seven things cuVS structurally cannot do</h3>
+    <p>Not a matter of effort or tuning. Each one is a property of what CAGRA is.</p>
+  </header>
+
+  <div class="item">
+    <p class="id">A1 · from Task 1</p>
+    <h4>Multi-vector collections</h4>
+    <p>
+      Qdrant’s <code>MultiDense*</code> storages (6 of 26 variants) let one point own many vectors,
+      scored by a max-similarity aggregation across them. CAGRA has no concept of a row belonging to
+      a larger unit, and no such scorer. There is no encoding trick that recovers it — flattening the
+      vectors loses the ownership, and the aggregation happens at query time, not build time.
+    </p>
+    <div class="det"><b>Detect:</b> <code>VectorStorageEnum::MultiDense*</code>, or <code>vector_storage.try_multi_vector_config().is_some()</code>
+<b>Do:</b> CPU builder, permanently</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A2 · from Task 1</p>
+    <h4>Sparse vectors — never in scope in the first place</h4>
+    <p>
+      Worth stating so nobody goes looking. Sparse vectors do not use HNSW at all: they take a
+      different <code>VectorIndexEnum</code> branch entirely (an inverted index), and never reach
+      <code>HNSWIndex::build</code>. There is nothing here for cuVS to accelerate along this path.
+    </p>
+    <div class="det"><b>Detect:</b> n/a — the code path never arrives
+<b>Do:</b> nothing</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A3 · from Task 1</p>
+    <h4>TurboQuant-primary segments have no source data</h4>
+    <p>
+      The TQ storages are <em>primary</em>: they hold only the 1–4-bit encoded vectors plus deletion
+      state. Unlike the secondary quantized layer, there is no full-precision copy sitting beside
+      them. Feeding cuVS would mean decoding TQ back to f32 — reintroducing exactly the
+      materialisation the storage exists to avoid, and lossily.
+    </p>
+    <div class="det"><b>Detect:</b> <code>DenseTurbo*</code> / <code>MultiDenseTurbo</code> variants — they implement <code>VectorStorageRead</code> but deliberately not <code>DenseVectorStorage&lt;T&gt;</code>
+<b>Do:</b> CPU builder. Revisit only if someone measures that a decode round-trip is worth it</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A4 · from Task 1</p>
+    <h4>Qdrant’s PQ codes cannot be handed to cuVS</h4>
+    <p>
+      Both systems do product quantization; they are unrelated implementations with independently
+      trained codebooks. cuVS cannot interpret <code>EncodedVectorsPQ</code> bytes, and writing a
+      codebook translator would cost more than simply sending f32 and letting CAGRA’s IVF-PQ path
+      quantize internally.
+    </p>
+    <div class="det"><b>Detect:</b> any <code>QuantizedVectorStorage::PQ*</code> — but see B1: don’t read <em>any</em> quantized storage in v1
+<b>Do:</b> send full-precision or f16 instead</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A5 · from Task 4</p>
+    <h4>Payload-block subgraphs on the GPU</h4>
+    <p>
+      Qdrant’s filterable HNSW builds a small graph per payload block and merges its links into the
+      main graph. cuVS has no equivalent: its filtering is a search-time bitset over an unchanged
+      graph. There is no cuVS API for “build a graph over this subset and fold it in”, and no reason
+      there would be — the technique is Qdrant’s.
+    </p>
+    <p>
+      This is also the exclusion with the sharpest edge, because the <em>existing</em> Vulkan GPU
+      path does support payload links. On this capability, cuVS is a step backwards.
+    </p>
+    <div class="det"><b>Detect:</b> n/a — it is a phase, not a config
+<b>Do:</b> hybrid — cuVS builds the main graph, the existing CPU (or Vulkan) code builds and merges the payload subgraphs on top</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A6 · from Task 5</p>
+    <h4>Fine-grained cancellation</h4>
+    <p>
+      Qdrant optimizers are cancellable at point-insertion granularity —
+      <code>check_process_stopped(stopped)</code> runs on every insert, so a shutdown or config
+      change aborts within milliseconds. <code>cagra::build</code> is one call with no cancellation
+      token. You cannot get that granularity back; you can only bound the blocking window by
+      chunking the build, or detach the thread and discard its result.
+    </p>
+    <div class="det"><b>Consequence:</b> shutdown may block for the length of a build; a cancelled optimization keeps burning GPU; the temp segment dir cannot be cleaned until the call returns
+<b>Do:</b> pick chunked-build or detach-and-discard <em>deliberately</em>, and write down which</div>
+  </div>
+
+  <div class="item">
+    <p class="id">A7 · from Task 5</p>
+    <h4>Vendor neutrality</h4>
+    <p>
+      Qdrant’s current GPU support is Vulkan compute — one codebase serving NVIDIA and AMD, shipped
+      as two image variants off <code>nvidia/opengl</code> and <code>rocm/dev-ubuntu</code>. cuVS is
+      CUDA-only. It therefore cannot <em>replace</em> that path; it can only be added beside it as a
+      third lineage.
+    </p>
+    <p>
+      That is the intended trade — the project’s premise is that NVIDIA-specialised beats portable on
+      NVIDIA hardware — but it should be counted as a cost, not assumed away. It multiplies the build
+      matrix rather than shifting it.
+    </p>
+    <div class="det"><b>Consequence:</b> a third Docker lineage carrying the CUDA runtime, libcuvs and RAPIDS deps; GPU CI runners; larger artefacts
+<b>Do:</b> accept it explicitly, or decide the cuVS path is opt-in-only and never the default image</div>
+  </div>
+</div>
+
+<h2><span class="num">§ 6.4</span>Tier B — deliberate v1 exclusions</h2>
+
+<div class="tier tier-b">
+  <header>
+    <p class="rule">Possible, not now · revisit with evidence</p>
+    <h3>Five things to leave out on purpose</h3>
+    <p>Each is achievable. Each would cost more than it returns at this stage, and each expands the
+    surface that has to be validated before anything ships.</p>
+  </header>
+
+  <div class="item">
+    <p class="id">B1 · from Task 1</p>
+    <h4>Reading Qdrant’s quantized storage at all</h4>
+    <p>
+      The intuition — “we already compressed these, save the bandwidth” — does not survive contact
+      with either codebase. PQ is a hard no (A4). Scalar u8 is layout-compatible in principle but
+      carries per-vector offset/multiplier that cuVS would ignore. Binary is conceptually close to
+      <code>BitwiseHamming</code> but needs exact bit-packing agreement <em>and</em> restricts the
+      build algorithm. All three are experiments, not v1 features.
+    </p>
+    <div class="det"><b>Do:</b> always read the full-precision (or f16) storage. Set <code>attach_dataset_on_build = false</code> so cuVS doesn’t retain a copy it will never search</div>
+  </div>
+
+  <div class="item">
+    <p class="id">B2 · from Task 3</p>
+    <h4>The <code>CompressedWithVectors</code> inline-storage format</h4>
+    <p>
+      Qdrant can inline each point’s vector next to its links (<code>links_comp_vec.bin</code>) to
+      cut random seeks during search. Its layout bakes in alignment and degree assumptions that a
+      CAGRA-sourced graph would have to satisfy, and it interacts with the quantized storage a cuVS
+      build is not reading anyway. Out of scope for v1.
+    </p>
+    <div class="det"><b>Detect:</b> <code>hnsw_config.inline_storage == Some(true)</code>
+<b>Do:</b> CPU builder for those collections, or build without inlining and accept the config is not honoured — <em>decide which, and say so in telemetry</em></div>
+  </div>
+
+  <div class="item">
+    <p class="id">B3 · from Task 3</p>
+    <h4>Multi-seed search to match CAGRA’s own strategy</h4>
+    <p>
+      CAGRA graphs are built for search from many random seeds; Qdrant descends greedily from one
+      entry point. Qdrant does have <code>custom_entry_points</code>, but it is not multi-seed —
+      <code>get_entry_point</code> takes the highest-level candidate via <code>max_by_key</code> and
+      starts from that single node. Making search genuinely multi-seed is a change to the search hot
+      path, not to the converter.
+    </p>
+    <div class="det"><b>Do:</b> leave the search path alone in v1. Revisit only if the flat-graph option (Task 3 option A) turns out to be <em>nearly</em> good enough — that is the one scenario where this buys something</div>
+  </div>
+
+  <div class="item">
+    <p class="id">B4 · from Task 4</p>
+    <h4>Per-block CAGRA builds</h4>
+    <p>
+      The literal reading of Task 4: gather each payload block’s sub-matrix, build a small CAGRA
+      index, remap and merge. Structurally the wrong shape of work — hundreds to thousands of builds
+      of a few thousand rows each, against an algorithm designed for one build over millions. And
+      the small builds degrade: <code>check_graph_degree()</code> clamps
+      <code>intermediate_graph_degree</code> to <code>dataset_size − 1</code> and reduces
+      <code>graph_degree</code> to match, so Task 2’s validated mapping does not carry.
+    </p>
+    <div class="det"><b>Do:</b> ship the hybrid (A5). Keep this as a measured experiment behind a flag, never as a dependency</div>
+  </div>
+
+  <div class="item">
+    <p class="id">B5 · from Task 5</p>
+    <h4>The cluster-side indexing API</h4>
+    <p>
+      An out-of-process indexer that downloads segment inputs and uploads a finished index is the
+      option that best matches the “own the fundamental components” motivation, and it is a project
+      in its own right: a protocol, a transport, auth, retries, resumability, and a decision about
+      what happens when the indexer dies mid-segment. It also pins Qdrant’s internal storage layout
+      as a de-facto external API.
+    </p>
+    <div class="det"><b>Do:</b> build the in-process <code>edge.optimize</code> callback first. It is the only way to get the numbers that justify the networked version</div>
+  </div>
+</div>
+
+<h2><span class="num">§ 6.5</span>Tier C — capabilities that get worse</h2>
+
+<div class="tier tier-c">
+  <header>
+    <p class="rule">Still works · measurably degraded · will generate tickets</p>
+    <h3>Six promises a cuVS path cannot fully keep</h3>
+    <p>These are the dangerous ones, because nothing errors. They surface as “why did X change after
+    we enabled GPU indexing?” weeks later.</p>
+  </header>
+
+  <div class="item">
+    <p class="id">C1 · from Task 2</p>
+    <h4><code>m</code> stops meaning what it meant</h4>
+    <p>
+      Under cuVS’s <code>SIMILAR_SEARCH_PERFORMANCE</code> heuristic, <code>m = 16</code> becomes
+      <code>graph_degree = 12</code> — not 32, and not 16. The user’s knob still exists and still
+      moves the index in the same direction, but the number no longer denotes what the docs say it
+      denotes, and two segments of the same collection built by different builders will differ
+      structurally.
+    </p>
+    <div class="det"><b>Do:</b> publish the mapping table where a support engineer will find it, and report the effective degrees in telemetry — not just “GPU: yes”</div>
+  </div>
+
+  <div class="item">
+    <p class="id">C2 · from Task 2</p>
+    <h4>High <code>ef_construct</code> values stop being honoured</h4>
+    <p>
+      <code>build_quality = ef_construction / 16</code>, and cuVS documents values above ~20 as
+      impractical. Qdrant’s defaults land at 6–12, comfortably inside. But <code>ef_construct =
+      512</code> is legal in Qdrant and yields 32 — off the end of the useful range. Whatever you do
+      here (clamp, or pass through) is a silent departure from the configured value.
+    </p>
+    <div class="det"><b>Do:</b> clamp, log the clamp, and surface the effective value. Silent clamping is the one option that is definitely wrong</div>
+  </div>
+
+  <div class="item">
+    <p class="id">C3 · from Task 1 / Task 2</p>
+    <h4>Manhattan works, but only on one build algorithm</h4>
+    <p>
+      This one nearly got recorded as a hard exclusion, and it is worth stating carefully because the
+      failure mode is size-dependent. CAGRA <em>does</em> compile <code>L1</code> distance kernels,
+      and NN-descent documents L1 among its supported metrics. But
+      <code>build_knn_graph&lt;IVF-PQ&gt;</code> asserts on exactly three metrics —
+      <code>L2Expanded</code>, <code>InnerProduct</code>, <code>CosineExpanded</code> — and cuVS’s
+      own <code>graph_build_heuristic</code> switches from NN-descent to IVF-PQ once a dataset passes
+      1M rows.
+    </p>
+    <p>
+      Left on the default <code>Auto</code>, a Manhattan collection therefore builds happily while
+      segments are small and starts failing when they grow. That is worse than a flat refusal —
+      it appears in production, not in testing.
+    </p>
+    <div class="det"><b>Detect:</b> <code>Distance::Manhattan</code>
+<b>Do:</b> force <code>graph_build_params::nn_descent_params</code> for L1 regardless of size, or refuse L1 up front. Never leave it on <code>Auto</code></div>
+  </div>
+
+  <div class="item">
+    <p class="id">C4 · from Task 5</p>
+    <h4>Progress reporting collapses to a boolean</h4>
+    <p>
+      <code>ProgressTracker</code> subtasks — <code>migrate</code>, <code>main_graph</code>, one per
+      indexed payload field — are what make a long optimization observable to an operator. A CAGRA
+      build is a single opaque call, so <code>main_graph</code> becomes started/finished with nothing
+      in between.
+    </p>
+    <div class="det"><b>Do:</b> chunking the build (see A6) fixes cancellation and progress at once — that is the argument for doing it</div>
+  </div>
+
+  <div class="item">
+    <p class="id">C5 · from Task 3</p>
+    <h4>Incremental index reuse becomes a hazard, not a feature</h4>
+    <p>
+      <code>OldIndexCandidate::evaluate</code> decides whether a previous segment’s graph can be
+      reused and healed. It compares <code>m</code>, <code>m0</code>, <code>ef_construct</code> and
+      the quantization config — and nothing about <em>which builder produced the graph</em>. So a
+      CAGRA-built graph carrying matching parameters looks reusable, and
+      <code>GraphLayersHealer</code> would run over a structure it was not designed for.
+    </p>
+    <p>
+      There is an accidental safety property worth knowing: if Task 3 sets
+      <code>m0 = graph_degree</code> (one of the two bookkeeping options), the config comparison
+      fails and reuse is rejected automatically. If it keeps the user’s <code>m0</code> instead, the
+      hazard is live and needs an explicit guard.
+    </p>
+    <div class="det"><b>Detect:</b> add a provenance field to <code>HnswGraphConfig</code>, or rely on the <code>m0</code> mismatch — but only if you chose that option knowingly
+<b>Do:</b> decide this at the same time as the <code>m</code>/<code>m0</code> bookkeeping, not after</div>
+  </div>
+
+  <div class="item">
+    <p class="id">C6 · from Task 4</p>
+    <h4>Filtered-search quality, if the hybrid is ever dropped</h4>
+    <p>
+      Shipping the main graph on GPU without payload links — relying on ACORN instead — changes
+      filtered search behaviour in a way benchmarks will not show unless they include filters. ACORN
+      exists in Qdrant (<code>search_on_level_acorn</code>) but is opt-in, off by default, and gated
+      on a selectivity threshold of 0.4. Multi-tenant collections are exactly the workload that
+      loses.
+    </p>
+    <div class="det"><b>Do:</b> keep the hybrid. If it is ever dropped, the benchmark suite <em>must</em> include filtered queries before that ships</div>
+  </div>
+</div>
+
+<h2><span class="num">§ 6.6</span>Tier D — roads not taken</h2>
+
+<div class="tier tier-d">
+  <header>
+    <p class="rule">Considered and rejected · recorded so it isn’t re-proposed</p>
+    <h3>Three plausible-looking options that are worse than they seem</h3>
+  </header>
+
+  <div class="item">
+    <p class="id">D1 · from Task 3</p>
+    <h4>Going through the hnswlib format</h4>
+    <p>
+      <code>serialize_to_hnswlib</code> and <code>hnsw::from_cagra</code> look like a tidy standard
+      intermediate. They are strictly worse here: the <code>hierarchy = NONE</code> path writes
+      <code>/tmp/&lt;random&gt;.bin</code> and reads it back, the format interleaves vectors with
+      links, and it follows hnswlib’s conventions rather than Qdrant’s.
+      <code>cuvsCagraIndexGetGraph</code> hands over the adjacency matrix as a zero-copy device view
+      — one <code>cudaMemcpy</code> from Qdrant’s data model.
+    </p>
+    <p>
+      Worth reading the cuVS implementation anyway: its hierarchy builder is a working reference for
+      the hardest half of Task 3, even though the output format is the wrong one.
+    </p>
+  </div>
+
+  <div class="item">
+    <p class="id">D2 · from Task 2</p>
+    <h4>Delegating the parameter mapping to cuVS at runtime</h4>
+    <p>
+      <code>cuvsCagraIndexParamsFromHnswParams</code> exists and works. Calling it means a cuVS
+      version bump silently re-tunes every index Qdrant builds, with no signal in Qdrant’s own tree
+      and no way to reproduce an old index. Reimplement the formula in Rust instead — it is four
+      lines — so the mapping is visible, versioned and diffable.
+    </p>
+  </div>
+
+  <div class="item">
+    <p class="id">D3 · from Task 1</p>
+    <h4>Building an L1 index with the L2 graph</h4>
+    <p>
+      An earlier reading of this research had Manhattan as unsupported, which made “build with L2,
+      search with L1” look like a reasonable workaround. Once L1 turned out to be supported through
+      NN-descent (C3), the workaround lost its reason to exist — and it was never a good one: graph
+      navigability under a mismatched metric is precisely the kind of thing that benchmarks well on
+      synthetic data and degrades on real embeddings.
+    </p>
+  </div>
+</div>
+
+<h2><span class="num">§ 6.7</span>What is left, and is it enough?</h2>
+
+<p>
+  Stacking the Tier A and B exclusions together, the cuVS path in v1 serves: <strong>dense,
+  single-vector collections in f32 / f16 / u8, on Cosine, Dot, Euclid or Manhattan, without inline
+  storage, with payload links still built on the CPU.</strong>
+</p>
+
+<figure>
+  <div class="svgbox">
+    <svg viewBox="0 0 900 260" role="img" aria-label="Bar showing which share of Qdrant collection configurations the cuVS path serves after all exclusions">
+      <text x="14" y="24" class="m s-soft" font-size="12" font-weight="700">STORAGE VARIANTS THAT REACH HNSW</text>
+      <g>
+        <rect x="14" y="36" width="520" height="34" rx="6" fill="var(--ok)" opacity=".82"/>
+        <rect x="534" y="36" width="260" height="34" rx="0" fill="var(--warn)" opacity=".7"/>
+        <rect x="794" y="36" width="92" height="34" rx="6" fill="var(--rule-hard)" opacity=".65"/>
+      </g>
+      <g class="m" font-size="11">
+        <text x="30" y="58" fill="#fff">12 dense single-vector — served</text>
+        <text x="548" y="58" fill="#fff">6 multi-vector — A1</text>
+        <text x="806" y="58" class="s-soft">4 TQ — A3</text>
+      </g>
+
+      <text x="14" y="106" class="m s-soft" font-size="12" font-weight="700">CAPABILITIES OF A SERVED COLLECTION</text>
+      <g class="m" font-size="11.5">
+        <rect x="14" y="118" width="430" height="28" rx="6" fill="var(--ok)" opacity=".82"/>
+        <text x="30" y="137" fill="#fff">main HNSW graph — built on GPU</text>
+
+        <rect x="14" y="152" width="430" height="28" rx="6" class="s-panel" stroke="var(--warn)" stroke-width="1.5"/>
+        <text x="30" y="171" class="s-ink">payload links — still CPU (A5)</text>
+
+        <rect x="454" y="118" width="200" height="28" rx="6" class="s-panel" stroke="var(--hard)" stroke-width="1.5"/>
+        <text x="470" y="137" class="s-ink">inline storage — off (B2)</text>
+
+        <rect x="454" y="152" width="200" height="28" rx="6" class="s-panel" stroke="var(--hard)" stroke-width="1.5"/>
+        <text x="470" y="171" class="s-ink">index reuse — off (C5)</text>
+
+        <rect x="664" y="118" width="222" height="28" rx="6" class="s-panel" stroke="var(--stop)" stroke-width="1.5"/>
+        <text x="680" y="137" class="s-ink">cancellation — coarse (A6)</text>
+
+        <rect x="664" y="152" width="222" height="28" rx="6" class="s-panel" stroke="var(--stop)" stroke-width="1.5"/>
+        <text x="680" y="171" class="s-ink">progress — binary (C4)</text>
+      </g>
+
+      <text x="14" y="212" class="s-ink" font-size="12.5" font-weight="600">The exclusions are wide but shallow.</text>
+      <text x="14" y="232" class="s-soft" font-size="12">They remove configurations, not the common case — plain dense collections are the overwhelming majority</text>
+      <text x="14" y="250" class="s-soft" font-size="12">of real deployments, and they are exactly what is served.</text>
+    </svg>
+  </div>
+  <figcaption>
+    Bar widths show counts of storage variants, not measured deployment share. The point of the lower
+    half is that a “served” collection is still served with several caveats attached — which is why
+    the exclusion list is a spec, not a footnote.
+  </figcaption>
+</figure>
+
+<div class="note good">
+  <span class="tag">The honest summary</span>
+  Nothing on this page blocks the project. Taken together they say something narrower and more
+  useful: <strong>the cuVS path is an accelerator for the common case, not a replacement for the
+  CPU builder.</strong> The CPU builder has to keep working, keep being maintained, and keep being
+  the destination for every case above. Any plan that treats cuVS as a migration rather than an
+  addition is planning against this list.
+</div>
+
+<h2><span class="num">§ 6.8</span>The gate, as one checklist</h2>
+
+<p>
+  Everything above collapses into a single function, evaluated per named vector per segment, before
+  any cuVS work begins. It returns CPU on anything it does not positively recognise.
+</p>
+
+<div class="panel">
+<ul class="checklist">
+  <li><strong>Storage</strong> is a dense single-vector variant of f32, f16 or u8 — <span class="srcref">A1, A2, A3</span></li>
+  <li><strong>Metric</strong> is Cosine, Dot, Euclid, or Manhattan-with-NN-descent-pinned — <span class="srcref">C3</span></li>
+  <li><strong>Inline storage</strong> is not requested — <span class="srcref">B2</span></li>
+  <li><strong>Derived degrees</strong> land in range for this segment’s row count after clamping — <span class="srcref">B4, C2</span></li>
+  <li><strong>Memory</strong> — dataset plus intermediate kNN graph fits the chosen placement (device, host, or ACE)</li>
+  <li><strong>A GPU</strong> is available and lockable, and the feature flag is on</li>
+  <li><strong>Index reuse</strong> is explicitly disabled or provably safe for this pair of builders — <span class="srcref">C5</span></li>
+  <li><strong>Everything else</strong> → CPU, logged, with the reason recorded in telemetry</li>
+</ul>
+</div>
+
+<p>
+  The last line is the one that makes the feature safe to enable by default later. Without a
+  per-reason counter, “GPU indexing is on” tells you nothing about how many segments actually took
+  the GPU path — and the first time someone asks, the answer will matter.
+</p>
+
+<footer class="rep">
+  <p class="srcref">
+    Read from: <code>qdrant/lib/segment/src/vector_storage/vector_storage_base.rs:607</code> ·
+    <code>vector_storage/turbo/mod.rs</code> ·
+    <code>index/vector_index_base.rs:111</code> ·
+    <code>index/hnsw_index/hnsw/old_index.rs:44</code> ·
+    <code>index/hnsw_index/hnsw/build.rs</code> ·
+    <code>index/hnsw_index/graph_layers.rs:154, :506</code> ·
+    <code>index/hnsw_index/hnsw/read_view/search.rs:314</code> ·
+    <code>types.rs:619–649, :814</code> ·
+    <code>Dockerfile</code> ·
+    <code>cuvs/cpp/src/neighbors/cagra.cpp:13–68</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/cagra_build.cuh:150, :1763</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/cagra/compute_distance_standard_matrix.json</code> ·
+    <code>cuvs/cpp/include/cuvs/neighbors/nn_descent.hpp:215–265</code> ·
+    <code>cuvs/cpp/src/neighbors/detail/hnsw.hpp</code> ·
+    <code>cuvs/c/include/cuvs/neighbors/cagra.h:319, :610</code>
+  </p>
+  <p><a href="../05-qdrant-integration/index.html">← Task 5 · Integration</a> · <a href="../00-overview/index.html">Overview →</a></p>
+</footer>
+
+</div>
